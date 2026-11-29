@@ -1,6 +1,6 @@
 # AskSight Feature Plan: Multi-turn Follow-up, Quick Actions, and Simple Reminders
 
-**Status:** proposed, not implemented  
+**Status:** Phase 1 (Quick Action Modes) implemented; multi-turn and reminders proposed
 **Last updated:** 29 November 2026
 
 This doc describes three features to add next. It follows the existing AskSight conventions: FastAPI backend, Expo mobile app, bearer-token auth, human-readable `detail` errors, ownership returns `404` (never `403`), and HF Space for model inference while AWS backend stays lightweight.
@@ -176,6 +176,8 @@ Implementation note: keep image as the same uploaded image; only text history ch
 - **Privacy:** history contains more user text; same ownership/delete rules apply.
 
 ## 2. Quick Action Modes
+
+**Implemented:** 29 November 2026. The backend owns the prompt templates; the app sends only `mode` plus the target/question where needed.
 
 ### Goal
 
@@ -387,10 +389,10 @@ Document this limitation clearly in UI: “Reminders are saved in your account. 
 
 ## Acceptance checklist
 
-- [ ] Quick mode buttons send correct mode and backend uses server-owned prompt templates.
+- [x] Quick mode buttons send correct mode and backend uses server-owned prompt templates.
 - [ ] Follow-up question with `conversation_id` uses same image and recent turns.
 - [ ] Conversation/history access is owner-only; foreign ids return `404`.
 - [ ] Reminder parse never auto-saves without confirmation.
 - [ ] Reminder CRUD covered by API tests.
-- [ ] `/ask` backward compatibility preserved for old clients (`image_id`, optional `question`).
-- [ ] Docs updated in `docs/api-contracts.md` when implemented.
+- [x] `/ask` backward compatibility preserved for old clients (`image_id`, optional `question`).
+- [x] Docs updated in `docs/api-contracts.md` when implemented.

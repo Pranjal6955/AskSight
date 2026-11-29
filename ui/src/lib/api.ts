@@ -138,6 +138,15 @@ export type UploadedImage = {
   created_at: string;
 };
 
+export type AskMode =
+  "describe" | "read_text" | "find_object" | "read_label" | "custom";
+
+export type AskInput = {
+  image_id: string;
+  mode?: AskMode;
+  question?: string;
+};
+
 export type AskResult = {
   entry_id: string;
   answer: string;
@@ -234,10 +243,7 @@ export async function uploadImage(
   });
 }
 
-export function ask(
-  accessToken: string,
-  input: { image_id: string; question: string },
-): Promise<AskResult> {
+export function ask(accessToken: string, input: AskInput): Promise<AskResult> {
   return request<AskResult>("/ask", {
     method: "POST",
     body: JSON.stringify(input),
@@ -253,6 +259,10 @@ export function deleteImage(
     method: "DELETE",
     headers: authHeaders(accessToken),
   });
+}
+
+export function speechSourceUri(text: string): string {
+  return `${API_URL}/tts?text=${encodeURIComponent(text)}`;
 }
 
 export async function synthesizeSpeech(

@@ -1,12 +1,9 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
 import { Image } from "expo-image";
-import { File, Paths } from "expo-file-system";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,6 +20,7 @@ import type { HistoryItem } from "@/lib/api";
 import * as api from "@/lib/api";
 import { API_URL } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { useSpeech } from "@/lib/useSpeech";
 import { cardShadow, colors, radius, spacing, tabBarSpace } from "@/theme";
 
 export default function HistoryScreen() {
@@ -45,22 +43,17 @@ export default function HistoryScreen() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const speechPlayer = useRef<ReturnType<typeof createAudioPlayer> | null>(
-    null,
+  const speech = useSpeech(withAuth);
+  const { cancel: cancelSpeech } = speech;
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        cancelSpeech();
+        setSpeakingId(null);
+      };
+    }, [cancelSpeech]),
   );
-  const speechFile = useRef<File | null>(null);
-  const speechUrl = useRef<string | null>(null);
-
-  const clearSpeech = useCallback(() => {
-    speechPlayer.current?.remove();
-    speechPlayer.current = null;
-    speechFile.current?.delete();
-    speechFile.current = null;
-    if (speechUrl.current) URL.revokeObjectURL(speechUrl.current);
-    speechUrl.current = null;
-  }, []);
-
-  useEffect(() => clearSpeech, [clearSpeech]);
 
   useFocusEffect(
     useCallback(() => {
@@ -183,35 +176,11 @@ export default function HistoryScreen() {
   }
 
   async function listenToItem(item: HistoryItem) {
-    if (speakingId) return;
+    if (speech.loading) return;
     setSpeakingId(item.id);
     setError(null);
     try {
-      const audio = await withAuth((token) =>
-        api.synthesizeSpeech(token, item.answer),
-      );
-      clearSpeech();
-
-      let source: string;
-      if (Platform.OS === "web") {
-        speechUrl.current = URL.createObjectURL(
-          new Blob([audio], { type: "audio/mpeg" }),
-        );
-        source = speechUrl.current;
-      } else {
-        const file = new File(Paths.cache, `asksight-history-${item.id}.mp3`);
-        file.create();
-        await file.write(audio);
-        speechFile.current = file;
-        source = file.uri;
-      }
-
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        allowsRecording: false,
-      });
-      speechPlayer.current = createAudioPlayer(source);
-      speechPlayer.current.play();
+      await speech.play(item.answer);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not play this answer.",
@@ -263,6 +232,62 @@ export default function HistoryScreen() {
 
           {!loading && items.length > 0 ? (
             <View style={styles.historyTools}>
+              {speech.loading || speech.active || speech.playing ? (
+                <View
+                  accessibilityLiveRegion="polite"
+                  style={styles.playbackBar}
+                >
+                  <Text style={styles.playbackTitle}>
+                    {speech.loading
+                      ? "Preparing answer"
+                      : speech.playing
+                        ? "Playing answer"
+                        : "Answer paused"}
+                  </Text>
+                  <View style={styles.playbackActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        speech.playing ? "Pause answer" : "Resume answer"
+                      }
+                      accessibilityState={{ busy: speech.loading }}
+                      disabled={speech.loading}
+                      onPress={speech.toggle}
+                      style={({ pressed }) => [
+                        styles.playbackButton,
+                        pressed && styles.controlPressed,
+                        speech.loading && styles.disabled,
+                      ]}
+                    >
+                      {speech.loading ? (
+                        <ActivityIndicator color={colors.white} size="small" />
+                      ) : (
+                        <Ionicons
+                          name={speech.playing ? "pause" : "play"}
+                          size={22}
+                          color={colors.white}
+                        />
+                      )}
+                      <Text style={styles.playbackButtonText}>
+                        {speech.playing ? "Pause" : "Resume"}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Stop answer"
+                      onPress={speech.stop}
+                      style={({ pressed }) => [
+                        styles.playbackStopButton,
+                        pressed && styles.controlPressed,
+                      ]}
+                    >
+                      <Ionicons name="stop" size={20} color={colors.ink} />
+                      <Text style={styles.playbackStopText}>Stop</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
+
               <View style={styles.searchBox}>
                 <Ionicons name="search" size={20} color={colors.muted} />
                 <TextInput
@@ -792,6 +817,55 @@ const styles = StyleSheet.create({
   historyTools: {
     gap: spacing.md,
     marginBottom: spacing.xl,
+  },
+  playbackBar: {
+    gap: spacing.md,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.accentSoft,
+  },
+  playbackTitle: {
+    color: colors.ink,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: "800",
+  },
+  playbackActions: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  playbackButton: {
+    flex: 1,
+    minHeight: 56,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xs,
+    borderRadius: radius.pill,
+    backgroundColor: colors.primary,
+  },
+  playbackButtonText: {
+    color: colors.white,
+    fontSize: 18,
+    fontWeight: "800",
+  },
+  playbackStopButton: {
+    minWidth: 110,
+    minHeight: 56,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  playbackStopText: {
+    color: colors.ink,
+    fontSize: 18,
+    fontWeight: "800",
   },
   searchBox: {
     minHeight: 52,

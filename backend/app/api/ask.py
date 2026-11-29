@@ -13,6 +13,7 @@ from app.core import images as image_checks
 from app.core.dependencies import get_current_user
 from app.core.inference import InferenceUnavailable, get_inference_service
 from app.core.middleware import get_request_id
+from app.core.prompts import history_question, prompt_for
 from app.core.rate_limit import per_user
 from app.core.storage import get_storage
 from app.db import db
@@ -40,6 +41,13 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
     """Answer a question about an image and append the exchange to history."""
     record = await owned_image(payload.image_id, current_user.id)
 
+    try:
+        prompt = prompt_for(payload.mode, payload.question)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
     started = time.perf_counter()
     data = get_storage().read(record.storageKey)
     if data is None:
@@ -51,6 +59,12 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
         # Stored bytes that no longer decode are just as gone as missing ones.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=GONE) from None
     decode_ms = round((time.perf_counter() - started) * 1000, 1)
+
+    # Give camera guidance before loading or calling the model. The client
+    # speaks this message; no history entry is written for a rejected frame.
+    guidance = image_checks.quality_guidance(image)
+    if guidance is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=guidance)
 
     try:
         service = await asyncio.to_thread(get_inference_service)
@@ -67,7 +81,7 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
         # shortcut: cancelling only stops *waiting*; a native call stuck inside
         # the worker thread still runs to completion before 504 is sent.
         answer = await asyncio.wait_for(
-            asyncio.to_thread(service.answer, image, payload.question),
+            asyncio.to_thread(service.answer, image, prompt),
             timeout=ASK_TIMEOUT_SECONDS,
         )
     except TimeoutError as exc:
@@ -92,9 +106,9 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
             data={
                 "ownerId": current_user.id,
                 "imageId": record.id,
-                # Keep Describe Mode legible in history despite the required
+                # Keep fixed modes legible in history despite the required
                 # question column in the database.
-                "question": payload.question or "Describe this photo.",
+                "question": history_question(payload.mode, payload.question),
                 "answer": answer,
                 "modelVersion": model_version,
             }

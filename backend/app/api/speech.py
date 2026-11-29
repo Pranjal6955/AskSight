@@ -2,8 +2,10 @@
 
 import asyncio
 import os
+from itertools import chain
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.core.rate_limit import RATE_LIMITED, per_user
 from app.core.speech import (
@@ -15,7 +17,7 @@ from app.core.speech import (
     get_speech_service,
     sniff_audio,
 )
-from app.schema.speech import TranscriptResponse, TTSRequest
+from app.schema.speech import MAX_TTS_CHARS, TranscriptResponse, TTSRequest
 
 router = APIRouter(tags=["Speech"])
 
@@ -76,13 +78,34 @@ async def speech_to_text(file: UploadFile = File(...)):
     return TranscriptResponse(transcript=transcript, language=language)
 
 
-@router.post("/tts", dependencies=[Depends(per_user)])
-async def text_to_speech(payload: TTSRequest):
+def _tts_response(text: str, language: str | None, voice: str | None) -> StreamingResponse:
     service = _service_or_503()
-    language = payload.language or os.getenv("DEFAULT_LANGUAGE") or "en-IN"
+    audio = service.synthesize_stream(
+        text, language or os.getenv("DEFAULT_LANGUAGE") or "en-IN", voice
+    )
     try:
-        audio = await asyncio.to_thread(service.synthesize, payload.text, language, payload.voice)
+        # Force the provider call before the response starts so errors still
+        # map to contract status codes.
+        first = next(audio)
+    except StopIteration:
+        raise _translate(SpeechProviderError("provider returned no audio")) from None
     except (SpeechTimeout, SpeechRateLimited, SpeechRejected, SpeechProviderError) as exc:
         raise _translate(exc) from exc
-    # Raw bytes, never base64-in-JSON; not stored, discarded after the response.
-    return Response(content=audio, media_type="audio/mpeg")
+    return StreamingResponse(chain([first], audio), media_type="audio/mpeg")
+
+
+@router.post("/tts", dependencies=[Depends(per_user)])
+async def text_to_speech(payload: TTSRequest):
+    return _tts_response(payload.text, payload.language, payload.voice)
+
+
+@router.get("/tts", dependencies=[Depends(per_user)])
+async def text_to_speech_stream(
+    text: str = Query(min_length=1, max_length=MAX_TTS_CHARS),
+    language: str | None = None,
+    voice: str | None = None,
+):
+    """Streaming form used by native players, which cannot send a POST body."""
+    if not text.strip():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="text must not be blank")
+    return _tts_response(text, language, voice)

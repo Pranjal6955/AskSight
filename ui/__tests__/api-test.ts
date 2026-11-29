@@ -6,6 +6,7 @@ import {
   login,
   logout,
   signup,
+  speechSourceUri,
   synthesizeSpeech,
 } from "@/lib/api";
 
@@ -57,15 +58,34 @@ describe("API requests", () => {
   it("sends the access token when asking a question", async () => {
     fetchMock().mockResolvedValue(jsonResponse({ entry_id: "e1" }));
 
-    await ask("access", { image_id: "img/1", question: "What is this?" });
+    await ask("access", {
+      image_id: "img/1",
+      mode: "custom",
+      question: "What is this?",
+    });
 
     expect(fetchMock()).toHaveBeenCalledWith(`${API_URL}/ask`, {
       method: "POST",
-      body: JSON.stringify({ image_id: "img/1", question: "What is this?" }),
+      body: JSON.stringify({
+        image_id: "img/1",
+        mode: "custom",
+        question: "What is this?",
+      }),
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer access",
       },
+    });
+  });
+
+  it("posts a quick mode without a question", async () => {
+    fetchMock().mockResolvedValue(jsonResponse({ entry_id: "e1" }));
+
+    await ask("access", { image_id: "img/1", mode: "read_text" });
+
+    expect(JSON.parse(fetchMock().mock.calls[0][1].body)).toEqual({
+      image_id: "img/1",
+      mode: "read_text",
     });
   });
 
@@ -83,6 +103,12 @@ describe("API requests", () => {
     expect(fetchMock().mock.calls[0][1].headers).toEqual({
       Authorization: "Bearer access",
     });
+  });
+
+  it("builds a streamable speech URL for native players", () => {
+    expect(speechSourceUri("नमस्ते karte hain")).toBe(
+      `${API_URL}/tts?text=${encodeURIComponent("नमस्ते karte hain")}`,
+    );
   });
 
   it("requests speech with the access token", async () => {
