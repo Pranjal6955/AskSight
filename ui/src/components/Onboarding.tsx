@@ -1,9 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { createAudioPlayer, setAudioModeAsync } from "expo-audio";
-import { File, Paths } from "expo-file-system";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  Platform,
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,9 +10,9 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import * as api from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { getOnboardingSeen, setOnboardingSeen } from "@/lib/storage";
+import { useSpeech } from "@/lib/useSpeech";
 import { colors, radius, spacing } from "@/theme";
 
 const STEPS = [
@@ -40,9 +38,8 @@ export function Onboarding() {
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState(0);
   const [readAgain, setReadAgain] = useState(0);
-  const player = useRef<ReturnType<typeof createAudioPlayer> | null>(null);
-  const cachedFile = useRef<File | null>(null);
-  const objectUrl = useRef<string | null>(null);
+  const speech = useSpeech(withAuth);
+  const { play: playSpeech, cancel: cancelSpeech } = speech;
 
   useEffect(() => {
     let active = true;
@@ -54,70 +51,17 @@ export function Onboarding() {
     };
   }, []);
 
-  const clearSpeech = useCallback(() => {
-    player.current?.remove();
-    player.current = null;
-    const file = cachedFile.current;
-    cachedFile.current = null;
-    if (file?.exists) {
-      try {
-        file.delete();
-      } catch {
-        // Cache files can be evicted by the OS before cleanup.
-      }
-    }
-    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-    objectUrl.current = null;
-  }, []);
-
-  useEffect(() => clearSpeech, [clearSpeech]);
-
   useEffect(() => {
     if (!visible) return;
-    let active = true;
-    void (async () => {
-      try {
-        const stepInfo = STEPS[step];
-        const audio = await withAuth((token) =>
-          api.synthesizeSpeech(token, `${stepInfo.title}. ${stepInfo.body}`),
-        );
-        if (!active) return;
-        clearSpeech();
-        let source: string;
-        if (Platform.OS === "web") {
-          objectUrl.current = URL.createObjectURL(
-            new Blob([audio], { type: "audio/mpeg" }),
-          );
-          source = objectUrl.current;
-        } else {
-          const file = new File(
-            Paths.cache,
-            `asksight-tour-${step}-${Date.now()}.mp3`,
-          );
-          file.create();
-          await file.write(audio);
-          cachedFile.current = file;
-          source = file.uri;
-        }
-        if (!active) return;
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          allowsRecording: false,
-        });
-        player.current = createAudioPlayer(source);
-        player.current.play();
-      } catch {
-        // The written step stays on screen when speech is unavailable.
-      }
-    })();
-    return () => {
-      active = false;
-      clearSpeech();
-    };
-  }, [visible, step, readAgain, withAuth, clearSpeech]);
+    const stepInfo = STEPS[step];
+    void playSpeech(`${stepInfo.title}. ${stepInfo.body}`).catch(() => {
+      // The written step stays on screen when speech is unavailable.
+    });
+    return () => cancelSpeech();
+  }, [visible, step, readAgain, playSpeech, cancelSpeech]);
 
   async function finish() {
-    clearSpeech();
+    speech.cancel();
     try {
       await setOnboardingSeen();
     } catch {
@@ -176,6 +120,49 @@ export function Onboarding() {
           <Ionicons name="volume-high" size={26} color={colors.primary} />
           <Text style={styles.readAgainText}>Read again</Text>
         </Pressable>
+
+        {speech.loading || speech.active || speech.playing ? (
+          <View style={styles.speechControls}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                speech.playing ? "Pause reading" : "Resume reading"
+              }
+              accessibilityState={{ busy: speech.loading }}
+              disabled={speech.loading}
+              onPress={speech.toggle}
+              style={({ pressed }) => [
+                styles.speechControl,
+                pressed && styles.pressed,
+              ]}
+            >
+              {speech.loading ? (
+                <ActivityIndicator color={colors.primary} size="small" />
+              ) : (
+                <Ionicons
+                  name={speech.playing ? "pause" : "play"}
+                  size={24}
+                  color={colors.primary}
+                />
+              )}
+              <Text style={styles.speechControlText}>
+                {speech.playing ? "Pause" : "Resume"}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Stop reading"
+              onPress={speech.stop}
+              style={({ pressed }) => [
+                styles.speechStop,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons name="stop" size={22} color={colors.ink} />
+              <Text style={styles.speechControlText}>Stop</Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         <Pressable
           accessibilityRole="button"
@@ -263,6 +250,39 @@ const styles = StyleSheet.create({
   readAgainText: {
     color: colors.primary,
     fontSize: 22,
+    fontWeight: "800",
+  },
+  speechControls: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  speechControl: {
+    flex: 1,
+    minHeight: 60,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xs,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.primary,
+    backgroundColor: colors.surface,
+  },
+  speechStop: {
+    minWidth: 120,
+    minHeight: 60,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xs,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceMuted,
+  },
+  speechControlText: {
+    color: colors.ink,
+    fontSize: 20,
     fontWeight: "800",
   },
   next: {

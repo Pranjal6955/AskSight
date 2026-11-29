@@ -2,14 +2,13 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   AudioModule,
   RecordingPresets,
-  createAudioPlayer,
   setAudioModeAsync,
   useAudioRecorder,
   useAudioRecorderState,
 } from "expo-audio";
 import * as ImagePicker from "expo-image-picker";
-import { File, Paths } from "expo-file-system";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Image,
@@ -30,6 +29,7 @@ import {
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { useSpeech } from "@/lib/useSpeech";
 import { cardShadow, colors, radius, spacing, tabBarSpace } from "@/theme";
 
 function getImageType(asset: ImagePicker.ImagePickerAsset) {
@@ -55,54 +55,24 @@ export default function HomeScreen() {
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState<api.AskMode>("custom");
   const [answer, setAnswer] = useState<string | null>(null);
-  const [lastAnswer, setLastAnswer] = useState<string | null>(null);
-  const [busy, setBusy] = useState<
-    "upload" | "transcribe" | "ask" | "speak" | null
-  >(null);
+  const [busy, setBusy] = useState<"upload" | "transcribe" | "ask" | null>(
+    null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
   const [recordingTarget, setRecordingTarget] = useState(false);
   const needsInput = mode === "custom" || mode === "find_object";
-  const speechPlayer = useRef<ReturnType<typeof createAudioPlayer> | null>(
-    null,
+  const speech = useSpeech(withAuth);
+  const { cancel: cancelSpeech } = speech;
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => cancelSpeech();
+    }, [cancelSpeech]),
   );
-  const speechFile = useRef<File | null>(null);
-  const speechUrl = useRef<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    withAuth((token) => api.history(token, 1))
-      .then((page) => {
-        if (active) setLastAnswer(page.items[0]?.answer ?? null);
-      })
-      .catch(() => {
-        // Replay is a convenience; a history failure must not block home.
-      });
-    return () => {
-      active = false;
-    };
-  }, [withAuth]);
-
-  const clearSpeech = useCallback(() => {
-    speechPlayer.current?.remove();
-    speechPlayer.current = null;
-    const file = speechFile.current;
-    speechFile.current = null;
-    if (file?.exists) {
-      try {
-        file.delete();
-      } catch {
-        // Cache files can be evicted by the OS before cleanup.
-      }
-    }
-    if (speechUrl.current) URL.revokeObjectURL(speechUrl.current);
-    speechUrl.current = null;
-  }, []);
-
-  useEffect(() => clearSpeech, [clearSpeech]);
 
   async function acceptPhoto(asset: ImagePicker.ImagePickerAsset) {
-    clearSpeech();
+    speech.cancel();
     setConfirmRemovePhoto(false);
     if (imageId && !answer) {
       try {
@@ -179,7 +149,7 @@ export default function HomeScreen() {
   }
 
   async function removePhoto() {
-    clearSpeech();
+    speech.cancel();
     if (imageId && !answer) {
       try {
         await withAuth((token) => api.deleteImage(token, imageId));
@@ -286,8 +256,7 @@ export default function HomeScreen() {
         }),
       );
       setAnswer(result.answer);
-      setLastAnswer(result.answer);
-      await speakAnswer(result.answer);
+      await speech.play(result.answer);
     } catch (cause) {
       const message =
         cause instanceof ApiError && cause.status === 503
@@ -303,65 +272,22 @@ export default function HomeScreen() {
     }
   }
 
-  async function playSpeech(text: string) {
-    const audio = await withAuth((token) => api.synthesizeSpeech(token, text));
-    clearSpeech();
-
-    let source: string;
-    if (Platform.OS === "web") {
-      speechUrl.current = URL.createObjectURL(
-        new Blob([audio], { type: "audio/mpeg" }),
-      );
-      source = speechUrl.current;
-    } else {
-      const file = new File(Paths.cache, `asksight-speech-${Date.now()}.mp3`);
-      file.create();
-      await file.write(audio);
-      speechFile.current = file;
-      source = file.uri;
-    }
-
-    await setAudioModeAsync({
-      playsInSilentMode: true,
-      allowsRecording: false,
-    });
-    speechPlayer.current = createAudioPlayer(source);
-    speechPlayer.current.play();
-  }
-
-  async function speakAnswer(text: string) {
-    setBusy("speak");
-    setError(null);
-    try {
-      await playSpeech(text);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Could not play the answer.",
-      );
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function speakError(text: string) {
-    setBusy("speak");
-    try {
-      await playSpeech(text);
-    } catch {
-      // The visible alert already explains the failure.
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function reportError(message: string) {
     setError(message);
-    await speakError(message);
+    try {
+      await speech.play(message);
+    } catch {
+      // The visible alert already explains the failure.
+    }
   }
 
   async function listenToAnswer() {
     if (!answer || busy) return;
-    await speakAnswer(answer);
+    try {
+      await speech.play(answer);
+    } catch {
+      setError("Could not play the answer.");
+    }
   }
 
   const isRecording = recorderState.isRecording;
@@ -379,6 +305,16 @@ export default function HomeScreen() {
     busy !== null ||
     (isRecording && !recordingTarget) ||
     confirmRemovePhoto;
+  const speechLabel = speech.playing
+    ? "Pause the answer"
+    : speech.paused
+      ? "Resume the answer"
+      : "Listen to the answer again";
+  const speechText = speech.playing
+    ? "Pause"
+    : speech.paused
+      ? "Resume"
+      : "Listen again";
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
       <KeyboardAvoidingView
@@ -394,30 +330,6 @@ export default function HomeScreen() {
           ]}
         >
           <View style={styles.content}>
-            {lastAnswer && !answer ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Listen to your last answer"
-                accessibilityHint="Replays the most recent saved answer"
-                accessibilityState={{
-                  busy: busy === "speak",
-                  disabled: busy !== null || isRecording,
-                }}
-                disabled={busy !== null || isRecording}
-                onPress={() => void speakAnswer(lastAnswer)}
-                style={({ pressed }) => [
-                  styles.replayLast,
-                  pressed && styles.pressed,
-                  (busy !== null || isRecording) && styles.disabled,
-                ]}
-              >
-                <Ionicons name="play" size={26} color={colors.primary} />
-                <Text style={[styles.replayLastText]}>
-                  Listen to last answer
-                </Text>
-              </Pressable>
-            ) : null}
-
             {!photo ? (
               <View style={styles.main}>
                 <View
@@ -480,7 +392,7 @@ export default function HomeScreen() {
                     disabled: busy !== null || isRecording,
                   }}
                   disabled={busy !== null || isRecording}
-                  onPress={requestRemovePhoto}
+                  onPress={removePhoto}
                   style={({ pressed }) => [
                     styles.backButton,
                     pressed && styles.backButtonPressed,
@@ -774,34 +686,65 @@ export default function HomeScreen() {
                       accessibilityRole="header"
                       style={[styles.answerTitle]}
                     >
-                      {busy === "speak"
+                      {speech.loading
                         ? "Preparing your spoken answer"
-                        : "Answer ready"}
+                        : speech.playing
+                          ? "Playing your answer"
+                          : speech.paused
+                            ? "Answer paused"
+                            : "Answer ready"}
                     </Text>
                     <Text accessibilityRole="text" style={[styles.answerBody]}>
                       {answer}
                     </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Listen to the answer again"
-                      accessibilityState={{ busy: busy === "speak" }}
-                      disabled={busy !== null}
-                      onPress={listenToAnswer}
-                      style={({ pressed }) => [
-                        styles.listenButton,
-                        pressed && styles.listenButtonPressed,
-                        busy !== null && styles.disabled,
-                      ]}
-                    >
-                      {busy === "speak" ? (
-                        <ActivityIndicator color={colors.white} size="small" />
-                      ) : (
-                        <Ionicons name="play" size={24} color={colors.white} />
-                      )}
-                      <Text style={[styles.listenButtonText]}>
-                        Listen again
-                      </Text>
-                    </Pressable>
+                    <View style={styles.answerActions}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={speechLabel}
+                        accessibilityState={{ busy: speech.loading }}
+                        disabled={speech.loading}
+                        onPress={
+                          speech.playing || speech.paused
+                            ? speech.toggle
+                            : listenToAnswer
+                        }
+                        style={({ pressed }) => [
+                          styles.listenButton,
+                          pressed && styles.listenButtonPressed,
+                          speech.loading && styles.disabled,
+                        ]}
+                      >
+                        {speech.loading ? (
+                          <ActivityIndicator
+                            color={colors.white}
+                            size="small"
+                          />
+                        ) : (
+                          <Ionicons
+                            name={speech.playing ? "pause" : "play"}
+                            size={24}
+                            color={colors.white}
+                          />
+                        )}
+                        <Text style={[styles.listenButtonText]}>
+                          {speechText}
+                        </Text>
+                      </Pressable>
+                      {speech.loading || speech.active || speech.playing ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Stop the answer"
+                          onPress={speech.stop}
+                          style={({ pressed }) => [
+                            styles.stopButton,
+                            pressed && styles.stopButtonPressed,
+                          ]}
+                        >
+                          <Ionicons name="stop" size={22} color={colors.ink} />
+                          <Text style={styles.stopButtonText}>Stop</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   </View>
                 ) : null}
               </View>
@@ -831,24 +774,6 @@ const styles = StyleSheet.create({
     width: "100%",
     maxWidth: 560,
     alignSelf: "center",
-  },
-  replayLast: {
-    minHeight: 64,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    marginBottom: spacing.lg,
-    borderRadius: radius.pill,
-    borderWidth: 2,
-    borderColor: colors.primary,
-    backgroundColor: colors.surface,
-  },
-  replayLastText: {
-    color: colors.primary,
-    fontSize: 20,
-    lineHeight: 26,
-    fontWeight: "800",
   },
   main: {
     flex: 1,
@@ -1127,8 +1052,13 @@ const styles = StyleSheet.create({
     lineHeight: 29,
     fontWeight: "600",
   },
-  listenButton: {
+  answerActions: {
     width: "100%",
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  listenButton: {
+    flex: 1,
     minHeight: 58,
     flexDirection: "row",
     gap: spacing.sm,
@@ -1142,6 +1072,28 @@ const styles = StyleSheet.create({
   },
   listenButtonText: {
     color: colors.white,
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: "800",
+  },
+  stopButton: {
+    minWidth: 110,
+    minHeight: 58,
+    flexDirection: "row",
+    gap: spacing.xs,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceMuted,
+  },
+  stopButtonPressed: {
+    opacity: 0.7,
+  },
+  stopButtonText: {
+    color: colors.ink,
     fontSize: 18,
     lineHeight: 24,
     fontWeight: "800",
