@@ -1,12 +1,16 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from app.core import inference
 
+AskMode = Literal["describe", "read_text", "find_object", "read_label", "custom"]
+
 
 class AskRequest(BaseModel):
     image_id: str = Field(min_length=1, max_length=100)
+    mode: AskMode = "custom"
     question: str | None = Field(default=None, max_length=inference.MAX_QUESTION_CHARS)
 
     @field_validator("question")

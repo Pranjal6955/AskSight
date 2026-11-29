@@ -37,6 +37,14 @@ function getImageType(asset: ImagePicker.ImagePickerAsset) {
   return asset.uri.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
 }
 
+const QUICK_MODES: { value: api.AskMode; label: string }[] = [
+  { value: "describe", label: "Describe" },
+  { value: "read_text", label: "Read text" },
+  { value: "find_object", label: "Find object" },
+  { value: "read_label", label: "Read label" },
+  { value: "custom", label: "Custom" },
+];
+
 export default function HomeScreen() {
   const { user, withAuth } = useAuth();
   const insets = useSafeAreaInsets();
@@ -46,11 +54,13 @@ export default function HomeScreen() {
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [imageId, setImageId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
+  const [mode, setMode] = useState<api.AskMode>("custom");
   const [answer, setAnswer] = useState<string | null>(null);
   const [busy, setBusy] = useState<
     "upload" | "transcribe" | "ask" | "speak" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+  const needsInput = mode === "custom" || mode === "find_object";
   const speechPlayer = useRef<ReturnType<typeof createAudioPlayer> | null>(
     null,
   );
@@ -166,6 +176,14 @@ export default function HomeScreen() {
     setError(null);
   }
 
+  function selectMode(next: api.AskMode) {
+    if (next === mode) return;
+    setMode(next);
+    setAnswer(null);
+    setError(null);
+    if (next !== "custom") setQuestion("");
+  }
+
   async function recordQuestion() {
     if (recorderState.isRecording) {
       setBusy("transcribe");
@@ -184,6 +202,7 @@ export default function HomeScreen() {
           }),
         );
         setQuestion(result.transcript);
+        setMode("custom");
       } catch (cause) {
         setError(
           cause instanceof Error ? cause.message : "Could not hear that.",
@@ -224,13 +243,24 @@ export default function HomeScreen() {
   }
 
   async function askQuestion() {
-    if (!imageId || !photo || !question.trim() || busy) return;
+    if (
+      !imageId ||
+      !photo ||
+      busy ||
+      recorderState.isRecording ||
+      (needsInput && !question.trim())
+    )
+      return;
     setBusy("ask");
     setError(null);
     setAnswer(null);
     try {
       const result = await withAuth((token) =>
-        api.ask(token, { image_id: imageId, question: question.trim() }),
+        api.ask(token, {
+          image_id: imageId,
+          mode,
+          question: needsInput ? question.trim() : undefined,
+        }),
       );
       setAnswer(result.answer);
       await speakAnswer(result.answer);
@@ -291,6 +321,11 @@ export default function HomeScreen() {
   }
 
   const isRecording = recorderState.isRecording;
+  const canAsk =
+    Boolean(imageId) &&
+    busy === null &&
+    !isRecording &&
+    (!needsInput || Boolean(question.trim()));
   const hour = now.getHours();
   const greeting =
     hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
@@ -466,19 +501,77 @@ export default function HomeScreen() {
                   </View>
                 </Pressable>
 
-                <View style={styles.inputRow}>
-                  <TextInput
-                    accessibilityLabel="Your question"
-                    value={question}
-                    onChangeText={setQuestion}
-                    placeholder="Or type a question…"
-                    placeholderTextColor={colors.muted}
-                    multiline
-                    maxLength={500}
-                    editable={busy === null && !isRecording}
-                    style={styles.input}
-                  />
-                </View>
+                <ScrollView
+                  horizontal
+                  accessibilityLabel="Quick actions"
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.modeRow}
+                  contentContainerStyle={styles.modeRowContent}
+                >
+                  {QUICK_MODES.map((item) => {
+                    const selected = mode === item.value;
+                    return (
+                      <Pressable
+                        key={item.value}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${item.label} mode`}
+                        accessibilityState={{
+                          selected,
+                          disabled: busy !== null || isRecording,
+                        }}
+                        disabled={busy !== null || isRecording}
+                        onPress={() => selectMode(item.value)}
+                        style={({ pressed }) => [
+                          styles.modeChip,
+                          selected && styles.modeChipSelected,
+                          pressed && styles.modeChipPressed,
+                          (busy !== null || isRecording) && styles.disabled,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.modeChipText,
+                            selected && styles.modeChipTextSelected,
+                          ]}
+                        >
+                          {item.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+
+                {needsInput ? (
+                  <View
+                    style={[
+                      styles.inputRow,
+                      mode === "find_object" && styles.inputRowCompact,
+                    ]}
+                  >
+                    <TextInput
+                      accessibilityLabel={
+                        mode === "find_object"
+                          ? "Object to find"
+                          : "Your question"
+                      }
+                      value={question}
+                      onChangeText={setQuestion}
+                      placeholder={
+                        mode === "find_object"
+                          ? "What should I look for?"
+                          : "Or type a question…"
+                      }
+                      placeholderTextColor={colors.muted}
+                      multiline
+                      maxLength={500}
+                      editable={busy === null && !isRecording}
+                      style={[
+                        styles.input,
+                        mode === "find_object" && styles.inputCompact,
+                      ]}
+                    />
+                  </View>
+                ) : null}
 
                 <Pressable
                   accessibilityRole="button"
@@ -486,20 +579,14 @@ export default function HomeScreen() {
                   accessibilityHint="Get an answer spoken aloud"
                   accessibilityState={{
                     busy: busy === "ask",
-                    disabled: !imageId || !question.trim(),
+                    disabled: !canAsk,
                   }}
-                  disabled={
-                    !imageId || !question.trim() || busy !== null || isRecording
-                  }
+                  disabled={!canAsk}
                   onPress={askQuestion}
                   style={({ pressed }) => [
                     styles.askButton,
                     pressed && styles.askButtonPressed,
-                    (!imageId ||
-                      !question.trim() ||
-                      busy !== null ||
-                      isRecording) &&
-                      styles.disabled,
+                    !canAsk && styles.disabled,
                   ]}
                 >
                   {busy === "ask" ? (
@@ -735,6 +822,39 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  modeRow: {
+    marginTop: spacing.sm,
+  },
+  modeRowContent: {
+    gap: spacing.sm,
+    paddingRight: spacing.sm,
+  },
+  modeChip: {
+    minHeight: 44,
+    paddingHorizontal: spacing.lg,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  modeChipSelected: {
+    borderColor: colors.primary,
+    backgroundColor: colors.primary,
+  },
+  modeChipPressed: {
+    opacity: 0.7,
+  },
+  modeChipText: {
+    color: colors.primary,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: "700",
+  },
+  modeChipTextSelected: {
+    color: colors.white,
+  },
   inputRow: {
     flexDirection: "row",
     alignItems: "flex-end",
@@ -745,6 +865,9 @@ const styles = StyleSheet.create({
     borderRadius: radius.xl,
     backgroundColor: colors.surfaceMuted,
   },
+  inputRowCompact: {
+    paddingVertical: spacing.xs,
+  },
   input: {
     flex: 1,
     minHeight: 100,
@@ -753,6 +876,10 @@ const styles = StyleSheet.create({
     fontSize: 18,
     lineHeight: 26,
     textAlignVertical: "top",
+  },
+  inputCompact: {
+    minHeight: 56,
+    lineHeight: 24,
   },
   voiceButton: {
     minHeight: 88,

@@ -70,10 +70,13 @@ class AskApiTestCase(unittest.TestCase):
         assert res.status_code == 201, res.text
         return res.json()["id"]
 
-    def ask(self, image_id, question="What is in the photo?", headers=None):
+    def ask(self, image_id, question="What is in the photo?", headers=None, mode="custom"):
+        body = {"image_id": image_id, "mode": mode}
+        if question is not None:
+            body["question"] = question
         return self.client.post(
             "/ask",
-            json={"image_id": image_id, "question": question},
+            json=body,
             headers=headers if headers is not None else self.auth_header(),
         )
 
@@ -148,6 +151,73 @@ class TestAsk(AskApiTestCase):
         res = self.ask(self.upload(), question="   ")
         self.assertEqual(res.status_code, 200)
         self.assertIsNone(self.service.calls[0][1])
+
+    def test_old_clients_without_mode_keep_custom_behavior(self):
+        image_id = self.upload()
+        res = self.client.post(
+            "/ask",
+            json={"image_id": image_id, "question": "Legacy question"},
+            headers=self.auth_header(),
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.service.calls[0][1], "Legacy question")
+
+    def test_describe_mode_uses_describe_prompt_even_with_question(self):
+        res = self.ask(self.upload(), question="ignored", mode="describe")
+        self.assertEqual(res.status_code, 200)
+        self.assertIsNone(self.service.calls[0][1])
+        item = self.client.get("/history", headers=self.auth_header()).json()["items"][0]
+        self.assertEqual(item["question"], "Describe this photo.")
+
+    def test_read_text_mode_uses_server_prompt(self):
+        res = self.ask(self.upload(), question=None, mode="read_text")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            self.service.calls[0][1],
+            "Read all visible text in the image. Preserve important numbers and labels. "
+            "If text is unclear, say what is unclear.",
+        )
+
+    def test_read_label_mode_uses_server_prompt(self):
+        res = self.ask(self.upload(), question=None, mode="read_label")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            self.service.calls[0][1],
+            "Read medicine/product label details carefully: name, dosage, expiry, warnings. "
+            "Do not guess unclear text.",
+        )
+
+    def test_find_object_mode_puts_target_in_server_prompt(self):
+        image_id = self.upload()
+        res = self.ask(image_id, question="  my keys  ", mode="find_object")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            self.service.calls[0][1],
+            "Look for: my keys. Tell the user whether it is visible, where it is using "
+            "clock-face or left/right, and how close it appears. If not visible, say so clearly.",
+        )
+        entry_id = res.json()["entry_id"]
+        item = next(
+            item
+            for item in self.client.get("/history", headers=self.auth_header()).json()["items"]
+            if item["id"] == entry_id
+        )
+        self.assertEqual(item["question"], "my keys")
+
+    def test_find_object_without_target_is_422(self):
+        res = self.ask(self.upload(), question=None, mode="find_object")
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(res.json()["detail"], "Please tell me what to look for.")
+        self.assertEqual(self.service.calls, [])
+
+    def test_find_object_prompt_over_limit_is_422(self):
+        res = self.ask(self.upload(), question="a" * 480, mode="find_object")
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(self.service.calls, [])
+
+    def test_unknown_mode_is_422(self):
+        res = self.ask(self.upload(), mode="translate")
+        self.assertEqual(res.status_code, 422)
 
     def test_rejects_too_long_question_with_422(self):
         res = self.ask(self.upload(), question="a" * (inference.MAX_QUESTION_CHARS + 1))
