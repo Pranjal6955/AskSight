@@ -30,7 +30,8 @@ export function useVoiceQuestion(
         try {
           await recorder.stop();
           const uri = recorder.uri;
-          if (!uri) throw new Error("No recording was saved. Please try again.");
+          if (!uri)
+            throw new Error("No recording was saved. Please try again.");
           const extension = uri.split(".").pop()?.split("?")[0] ?? "m4a";
           const type = extension === "webm" ? "audio/webm" : "audio/mp4";
           const result = await withAuth((token) =>

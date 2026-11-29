@@ -53,6 +53,28 @@ class ConversationsApiTestCase(unittest.TestCase):
                 }
             )
         )
+        chat_entry = run(
+            self.db.historyentry.create(
+                {
+                    "ownerId": self.user_id,
+                    "imageId": "img1",
+                    "question": "What is this?",
+                    "answer": "A medicine bottle.",
+                    "modelVersion": "test-model",
+                }
+            )
+        )
+        other_entry = run(
+            self.db.historyentry.create(
+                {
+                    "ownerId": self.user_id,
+                    "imageId": "img1",
+                    "question": "A separate question.",
+                    "answer": "A separate answer.",
+                    "modelVersion": "test-model",
+                }
+            )
+        )
 
         listed = self.client.get("/conversations", headers=self.headers)
         self.assertEqual(listed.status_code, 200)
@@ -81,3 +103,6 @@ class ConversationsApiTestCase(unittest.TestCase):
             self.client.get("/conversations", headers=self.headers).json()["items"],
             [],
         )
+        remaining = run(self.db.historyentry.find_many())
+        self.assertEqual([entry.id for entry in remaining], [other_entry.id])
+        self.assertNotIn(chat_entry.id, [entry.id for entry in remaining])

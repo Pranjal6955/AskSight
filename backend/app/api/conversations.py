@@ -64,9 +64,7 @@ async def get_conversation(
     user: User = Depends(get_current_user),
 ) -> ConversationDetailResponse:
     """Return conversation metadata and ordered messages."""
-    conv = await db.conversation.find_first(
-        where={"id": conversation_id, "ownerId": user.id}
-    )
+    conv = await db.conversation.find_first(where={"id": conversation_id, "ownerId": user.id})
     if conv is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -101,13 +99,25 @@ async def delete_conversation(
     conversation_id: str,
     user: User = Depends(get_current_user),
 ) -> None:
-    """Delete a conversation and its messages; image remains."""
-    conv = await db.conversation.find_first(
-        where={"id": conversation_id, "ownerId": user.id}
-    )
+    """Delete a conversation, its messages and its first-question history row; image remains."""
+    conv = await db.conversation.find_first(where={"id": conversation_id, "ownerId": user.id})
     if conv is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found.",
+        )
+    # The first user message is also saved as a HistoryEntry when the chat starts.
+    first_message = await db.message.find_many(
+        where={"conversationId": conversation_id, "role": "user"},
+        order=[{"createdAt": "asc"}],
+        take=1,
+    )
+    if first_message:
+        await db.historyentry.delete_many(
+            where={
+                "ownerId": user.id,
+                "imageId": conv.imageId,
+                "question": first_message[0].content,
+            }
         )
     await db.conversation.delete(where={"id": conversation_id})

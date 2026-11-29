@@ -172,6 +172,13 @@ export default function HistoryScreen() {
       setConversationItems((current) =>
         current.filter((conversation) => conversation.id !== item.id),
       );
+      if (item.title) {
+        setItems((current) =>
+          current.filter(
+            (entry) => entry.question.slice(0, 120) !== item.title,
+          ),
+        );
+      }
       setSelectedIds((current) =>
         current.filter((selectedId) => selectedId !== item.id),
       );
@@ -227,9 +234,18 @@ export default function HistoryScreen() {
         .filter((row) => row.kind === "conversation")
         .map((row) => row.id),
     );
+    const deletedChatTitles = new Set(
+      deletedRows.flatMap((row) =>
+        row.kind === "conversation" && row.item.title ? [row.item.title] : [],
+      ),
+    );
     const failedCount = targets.length - deletedRows.length;
     setItems((current) =>
-      current.filter((item) => !deletedQuestionIds.has(item.id)),
+      current.filter(
+        (item) =>
+          !deletedQuestionIds.has(item.id) &&
+          !deletedChatTitles.has(item.question.slice(0, 120)),
+      ),
     );
     setConversationItems((current) =>
       current.filter((chat) => !deletedConversationIds.has(chat.id)),
@@ -730,15 +746,6 @@ export default function HistoryScreen() {
                         >
                           {row.title}
                         </Text>
-                        {conversation ? (
-                          <Text
-                            style={styles.conversationMeta}
-                            numberOfLines={1}
-                          >
-                            {conversation.message_count} messages ·{" "}
-                            {new Date(row.date).toLocaleDateString()}
-                          </Text>
-                        ) : null}
                         <View style={styles.entrySummaryActions}>
                           <Pressable
                             accessibilityRole="button"
@@ -852,7 +859,8 @@ export default function HistoryScreen() {
                               Delete this conversation?
                             </Text>
                             <Text style={styles.deleteHint}>
-                              The messages will be removed. The photo will stay.
+                              The messages and saved answer will be removed. The
+                              photo will stay.
                             </Text>
                           </View>
                           <View style={styles.deleteActions}>
@@ -1051,7 +1059,6 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     marginBottom: spacing.xl,
   },
-  conversationMeta: { color: colors.muted, fontSize: 14, lineHeight: 19 },
   conversationDeleteButton: {
     width: 52,
     height: 52,

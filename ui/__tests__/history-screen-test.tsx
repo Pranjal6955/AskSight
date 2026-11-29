@@ -97,7 +97,6 @@ describe("HistoryScreen", () => {
     );
 
     expect(view.getByText("What is this?")).toBeTruthy();
-    expect(view.getByText(/4 messages/)).toBeTruthy();
     expect(view.getByLabelText("Search history")).toBeTruthy();
     expect(view.getByLabelText("Sort oldest first")).toBeTruthy();
     expect(view.getByLabelText("Select history items")).toBeTruthy();
@@ -137,5 +136,38 @@ describe("HistoryScreen", () => {
       expect(deleteHistoryItem).toHaveBeenCalledWith("token", "h1"),
     );
     expect(deleteConversation).toHaveBeenCalledWith("token", "c1");
+  });
+
+  it("does not bring back the single question after deleting its chat", async () => {
+    (conversations as jest.Mock).mockResolvedValue({
+      items: [{ ...chat, title: question.question }],
+      next_cursor: null,
+      has_more: false,
+    });
+    const view = await render(<HistoryScreen />);
+    await waitFor(() =>
+      expect(
+        view.getByLabelText("Open conversation: What is this?"),
+      ).toBeTruthy(),
+    );
+    expect(
+      view.queryByLabelText("Open history item: What is this?"),
+    ).toBeNull();
+
+    await fireEvent.press(
+      view.getByLabelText("Delete conversation: What is this?"),
+    );
+    await fireEvent.press(view.getByLabelText("Confirm delete conversation"));
+
+    await waitFor(() =>
+      expect(deleteConversation).toHaveBeenCalledWith("token", "c1"),
+    );
+    expect(deleteHistoryItem).not.toHaveBeenCalled();
+    expect(
+      view.queryByLabelText("Open conversation: What is this?"),
+    ).toBeNull();
+    expect(
+      view.queryByLabelText("Open history item: What is this?"),
+    ).toBeNull();
   });
 });
