@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 from PIL import Image as PILImage
+from PIL import ImageFilter
 
 from app.api import ask as ask_module
 from app.core import inference
@@ -16,10 +17,19 @@ from tests.fakes import patch_db, patch_storage
 SIGNUP = {"name": "Ada Lovelace", "email": "Ada@Example.com", "password": "password123"}
 
 
-def png_bytes():
+def png_bytes(image=None):
     buffer = io.BytesIO()
-    PILImage.new("RGB", (4, 4), color="red").save(buffer, format="PNG")
+    (image or PILImage.new("RGB", (4, 4), color="red")).save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def blurry_image():
+    image = PILImage.new("L", (256, 256))
+    pixels = image.load()
+    for y in range(256):
+        for x in range(256):
+            pixels[x, y] = 255 if ((x // 32) + (y // 32)) % 2 == 0 else 0
+    return image.filter(ImageFilter.GaussianBlur(3)).convert("RGB")
 
 
 class FakeService:
@@ -61,10 +71,10 @@ class AskApiTestCase(unittest.TestCase):
         ).json()["access_token"]
         return {"Authorization": f"Bearer {token}"}
 
-    def upload(self, headers=None):
+    def upload(self, headers=None, image=None):
         res = self.client.post(
             "/images",
-            files={"file": ("photo.png", png_bytes(), "image/png")},
+            files={"file": ("photo.png", png_bytes(image), "image/png")},
             headers=headers if headers is not None else self.auth_header(),
         )
         assert res.status_code == 201, res.text
@@ -146,6 +156,32 @@ class TestAsk(AskApiTestCase):
         self.assertEqual(
             res.json()["detail"], "This image is no longer available. Please upload it again."
         )
+
+    def test_dark_image_gets_camera_guidance_before_inference(self):
+        image_id = self.upload(image=PILImage.new("RGB", (128, 128), color="black"))
+        res = self.ask(image_id)
+        self.assertEqual(res.status_code, 422)
+        self.assertIn("too dark", res.json()["detail"])
+        self.assertEqual(self.service.calls, [])
+        self.assertEqual(
+            self.client.get("/history", headers=self.auth_header()).json()["items"], []
+        )
+
+    def test_blurry_image_gets_camera_guidance_before_inference(self):
+        res = self.ask(self.upload(image=blurry_image()))
+        self.assertEqual(res.status_code, 422)
+        self.assertIn("too blurry", res.json()["detail"])
+        self.assertEqual(self.service.calls, [])
+
+    def test_sharp_image_reaches_the_model(self):
+        image = PILImage.new("L", (256, 256))
+        pixels = image.load()
+        for y in range(256):
+            for x in range(256):
+                pixels[x, y] = 255 if ((x // 32) + (y // 32)) % 2 == 0 else 0
+        res = self.ask(self.upload(image=image.convert("RGB")))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(self.service.calls), 1)
 
     def test_blank_question_uses_describe_mode(self):
         res = self.ask(self.upload(), question="   ")

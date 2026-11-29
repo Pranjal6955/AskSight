@@ -431,7 +431,8 @@ user (identical bodies, so ids cannot be probed); also **404**
 `"This image is no longer available. Please upload it again."` when the stored
 bytes are gone. **422** — invalid `mode`, oversized question/target, empty
 `find_object` target (`"Please tell me what to look for."`), or the model
-rejected the input (a sentence from the model path). **500** — the answer was
+rejected the input (a sentence from the model path), or camera guidance for a
+too-dark/too-blurry photo before any model call. **500** — the answer was
 produced but could not be saved to history (`"The answer could not be saved to
 history."`). **503** — the inference service is unavailable
 (`"The model is unavailable right now. Please try again later."`). **504** — the

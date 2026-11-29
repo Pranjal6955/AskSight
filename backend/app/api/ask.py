@@ -60,6 +60,12 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=GONE) from None
     decode_ms = round((time.perf_counter() - started) * 1000, 1)
 
+    # Give camera guidance before loading or calling the model. The client
+    # speaks this message; no history entry is written for a rejected frame.
+    guidance = image_checks.quality_guidance(image)
+    if guidance is not None:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=guidance)
+
     try:
         service = await asyncio.to_thread(get_inference_service)
     except RuntimeError as exc:

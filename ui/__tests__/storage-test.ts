@@ -2,7 +2,9 @@ import * as SecureStore from "expo-secure-store";
 
 import {
   clearRefreshToken,
+  getOnboardingSeen,
   getRefreshToken,
+  setOnboardingSeen,
   setRefreshToken,
 } from "@/lib/storage";
 
@@ -49,5 +51,29 @@ describe("refresh token storage", () => {
     deleteItemAsync.mockRejectedValue(new Error("storage blocked"));
 
     await expect(clearRefreshToken()).resolves.toBeUndefined();
+  });
+});
+
+describe("onboarding storage", () => {
+  it("remembers that the tour was seen", async () => {
+    getItemAsync.mockResolvedValue("true");
+
+    await expect(getOnboardingSeen()).resolves.toBe(true);
+    expect(getItemAsync).toHaveBeenCalledWith("asksight.onboarding_seen");
+  });
+
+  it("writes the seen flag", async () => {
+    await setOnboardingSeen();
+
+    expect(setItemAsync).toHaveBeenCalledWith(
+      "asksight.onboarding_seen",
+      "true",
+    );
+  });
+
+  it("shows the tour again when storage is unavailable", async () => {
+    getItemAsync.mockRejectedValue(new Error("storage blocked"));
+
+    await expect(getOnboardingSeen()).resolves.toBe(false);
   });
 });

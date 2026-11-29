@@ -49,4 +49,4 @@ export const cardShadow = Platform.select({
   },
 });
 
-export const tabBarSpace = 96;
+export const tabBarSpace = 72;

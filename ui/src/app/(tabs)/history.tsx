@@ -29,6 +29,7 @@ export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const { accessToken, withAuth } = useAuth();
   const [items, setItems] = useState<HistoryItem[]>([]);
+  const [latestItem, setLatestItem] = useState<HistoryItem | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -71,6 +72,7 @@ export default function HistoryScreen() {
         .then((page) => {
           if (active) {
             setItems(page.items);
+            setLatestItem(page.items[0] ?? null);
             setNextCursor(page.next_cursor);
             setHasMore(page.has_more);
           }
@@ -263,6 +265,32 @@ export default function HistoryScreen() {
 
           {!loading && items.length > 0 ? (
             <View style={styles.historyTools}>
+              {!selectionMode && latestItem ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Listen to your last answer again"
+                  accessibilityHint="Replays the newest saved answer"
+                  accessibilityState={{
+                    busy: speakingId !== null,
+                    disabled: speakingId !== null,
+                  }}
+                  disabled={speakingId !== null}
+                  onPress={() => void listenToItem(latestItem)}
+                  style={({ pressed }) => [
+                    styles.replayLast,
+                    pressed && styles.controlPressed,
+                    speakingId !== null && styles.disabled,
+                  ]}
+                >
+                  {speakingId !== null ? (
+                    <ActivityIndicator color={colors.white} size="small" />
+                  ) : (
+                    <Ionicons name="play" size={26} color={colors.white} />
+                  )}
+                  <Text style={styles.replayLastText}>Listen again</Text>
+                </Pressable>
+              ) : null}
+
               <View style={styles.searchBox}>
                 <Ionicons name="search" size={20} color={colors.muted} />
                 <TextInput
@@ -792,6 +820,21 @@ const styles = StyleSheet.create({
   historyTools: {
     gap: spacing.md,
     marginBottom: spacing.xl,
+  },
+  replayLast: {
+    minHeight: 68,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    borderRadius: radius.pill,
+    backgroundColor: colors.primary,
+  },
+  replayLastText: {
+    color: colors.white,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: "800",
   },
   searchBox: {
     minHeight: 52,

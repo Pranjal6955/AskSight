@@ -46,20 +46,22 @@ const QUICK_MODES: { value: api.AskMode; label: string }[] = [
 ];
 
 export default function HomeScreen() {
-  const { user, withAuth } = useAuth();
+  const { withAuth } = useAuth();
   const insets = useSafeAreaInsets();
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder);
-  const [now, setNow] = useState(() => new Date());
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [imageId, setImageId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState<api.AskMode>("custom");
   const [answer, setAnswer] = useState<string | null>(null);
+  const [lastAnswer, setLastAnswer] = useState<string | null>(null);
   const [busy, setBusy] = useState<
     "upload" | "transcribe" | "ask" | "speak" | null
   >(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
+  const [recordingTarget, setRecordingTarget] = useState(false);
   const needsInput = mode === "custom" || mode === "find_object";
   const speechPlayer = useRef<ReturnType<typeof createAudioPlayer> | null>(
     null,
@@ -68,9 +70,18 @@ export default function HomeScreen() {
   const speechUrl = useRef<string | null>(null);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
+    let active = true;
+    withAuth((token) => api.history(token, 1))
+      .then((page) => {
+        if (active) setLastAnswer(page.items[0]?.answer ?? null);
+      })
+      .catch(() => {
+        // Replay is a convenience; a history failure must not block home.
+      });
+    return () => {
+      active = false;
+    };
+  }, [withAuth]);
 
   const clearSpeech = useCallback(() => {
     speechPlayer.current?.remove();
@@ -92,6 +103,7 @@ export default function HomeScreen() {
 
   async function acceptPhoto(asset: ImagePicker.ImagePickerAsset) {
     clearSpeech();
+    setConfirmRemovePhoto(false);
     if (imageId && !answer) {
       try {
         await withAuth((token) => api.deleteImage(token, imageId));
@@ -119,7 +131,9 @@ export default function HomeScreen() {
       );
       setImageId(uploaded.id);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Photo upload failed.");
+      await reportError(
+        cause instanceof Error ? cause.message : "Photo upload failed.",
+      );
     } finally {
       setBusy(null);
     }
@@ -130,7 +144,7 @@ export default function HomeScreen() {
     try {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
-        setError("Allow camera access to take a photo.");
+        await reportError("Allow camera access to take a photo.");
         return;
       }
       const result = await ImagePicker.launchCameraAsync({
@@ -139,7 +153,7 @@ export default function HomeScreen() {
       });
       if (!result.canceled) await acceptPhoto(result.assets[0]);
     } catch (cause) {
-      setError(
+      await reportError(
         cause instanceof Error ? cause.message : "Could not open camera.",
       );
     }
@@ -154,10 +168,14 @@ export default function HomeScreen() {
       });
       if (!result.canceled) await acceptPhoto(result.assets[0]);
     } catch (cause) {
-      setError(
+      await reportError(
         cause instanceof Error ? cause.message : "Could not open photos.",
       );
     }
+  }
+
+  function requestRemovePhoto() {
+    setConfirmRemovePhoto(true);
   }
 
   async function removePhoto() {
@@ -174,6 +192,7 @@ export default function HomeScreen() {
     setQuestion("");
     setAnswer(null);
     setError(null);
+    setConfirmRemovePhoto(false);
   }
 
   function selectMode(next: api.AskMode) {
@@ -184,8 +203,9 @@ export default function HomeScreen() {
     if (next !== "custom") setQuestion("");
   }
 
-  async function recordQuestion() {
+  async function recordQuestion(target = false) {
     if (recorderState.isRecording) {
+      const targetMode = recordingTarget;
       setBusy("transcribe");
       setError(null);
       try {
@@ -197,18 +217,19 @@ export default function HomeScreen() {
         const result = await withAuth((token) =>
           api.transcribeAudio(token, {
             uri,
-            name: `question.${extension}`,
+            name: `${targetMode ? "target" : "question"}.${extension}`,
             type,
           }),
         );
         setQuestion(result.transcript);
-        setMode("custom");
+        setMode(targetMode ? "find_object" : "custom");
       } catch (cause) {
-        setError(
+        await reportError(
           cause instanceof Error ? cause.message : "Could not hear that.",
         );
       } finally {
         setBusy(null);
+        setRecordingTarget(false);
         try {
           await setAudioModeAsync({ allowsRecording: false });
         } catch {
@@ -219,14 +240,14 @@ export default function HomeScreen() {
     }
 
     if (!imageId) {
-      setError("Choose a photo first.");
+      await reportError("Choose a photo first.");
       return;
     }
     setError(null);
     try {
       const permission = await AudioModule.requestRecordingPermissionsAsync();
       if (!permission.granted) {
-        setError("Allow microphone access to speak your question.");
+        await reportError("Allow microphone access to speak your question.");
         return;
       }
       await setAudioModeAsync({
@@ -234,9 +255,11 @@ export default function HomeScreen() {
         allowsRecording: true,
       });
       await recorder.prepareToRecordAsync();
+      setRecordingTarget(target);
       recorder.record();
     } catch (cause) {
-      setError(
+      setRecordingTarget(false);
+      await reportError(
         cause instanceof Error ? cause.message : "Could not start recording.",
       );
     }
@@ -263,49 +286,54 @@ export default function HomeScreen() {
         }),
       );
       setAnswer(result.answer);
+      setLastAnswer(result.answer);
       await speakAnswer(result.answer);
     } catch (cause) {
       const message =
-        cause instanceof Error ? cause.message : "Could not get an answer.";
-      setError(
         cause instanceof ApiError && cause.status === 503
           ? "AskSight is not ready. Try again soon."
-          : message,
-      );
+          : cause instanceof ApiError && cause.status === 0
+            ? "We couldn't connect. Check your connection and try again."
+            : cause instanceof Error
+              ? cause.message
+              : "Could not get an answer.";
+      await reportError(message);
     } finally {
       setBusy(null);
     }
+  }
+
+  async function playSpeech(text: string) {
+    const audio = await withAuth((token) => api.synthesizeSpeech(token, text));
+    clearSpeech();
+
+    let source: string;
+    if (Platform.OS === "web") {
+      speechUrl.current = URL.createObjectURL(
+        new Blob([audio], { type: "audio/mpeg" }),
+      );
+      source = speechUrl.current;
+    } else {
+      const file = new File(Paths.cache, `asksight-speech-${Date.now()}.mp3`);
+      file.create();
+      await file.write(audio);
+      speechFile.current = file;
+      source = file.uri;
+    }
+
+    await setAudioModeAsync({
+      playsInSilentMode: true,
+      allowsRecording: false,
+    });
+    speechPlayer.current = createAudioPlayer(source);
+    speechPlayer.current.play();
   }
 
   async function speakAnswer(text: string) {
     setBusy("speak");
     setError(null);
     try {
-      const audio = await withAuth((token) =>
-        api.synthesizeSpeech(token, text),
-      );
-      clearSpeech();
-
-      let source: string;
-      if (Platform.OS === "web") {
-        speechUrl.current = URL.createObjectURL(
-          new Blob([audio], { type: "audio/mpeg" }),
-        );
-        source = speechUrl.current;
-      } else {
-        const file = new File(Paths.cache, `asksight-answer-${Date.now()}.mp3`);
-        file.create();
-        await file.write(audio);
-        speechFile.current = file;
-        source = file.uri;
-      }
-
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        allowsRecording: false,
-      });
-      speechPlayer.current = createAudioPlayer(source);
-      speechPlayer.current.play();
+      await playSpeech(text);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not play the answer.",
@@ -313,6 +341,22 @@ export default function HomeScreen() {
     } finally {
       setBusy(null);
     }
+  }
+
+  async function speakError(text: string) {
+    setBusy("speak");
+    try {
+      await playSpeech(text);
+    } catch {
+      // The visible alert already explains the failure.
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function reportError(message: string) {
+    setError(message);
+    await speakError(message);
   }
 
   async function listenToAnswer() {
@@ -325,12 +369,16 @@ export default function HomeScreen() {
     Boolean(imageId) &&
     busy === null &&
     !isRecording &&
+    !confirmRemovePhoto &&
     (!needsInput || Boolean(question.trim()));
-  const hour = now.getHours();
-  const greeting =
-    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-  const firstName = user?.name.trim().split(/\s+/)[0];
-
+  const voiceDisabled =
+    !imageId || busy !== null || recordingTarget || confirmRemovePhoto;
+  const modeDisabled = busy !== null || isRecording || confirmRemovePhoto;
+  const targetDisabled =
+    !imageId ||
+    busy !== null ||
+    (isRecording && !recordingTarget) ||
+    confirmRemovePhoto;
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
       <KeyboardAvoidingView
@@ -346,12 +394,29 @@ export default function HomeScreen() {
           ]}
         >
           <View style={styles.content}>
-            <View style={styles.welcome}>
-              <Text accessibilityRole="header" style={styles.welcomeTitle}>
-                {greeting}
-                {firstName ? `, ${firstName}` : ""}!
-              </Text>
-            </View>
+            {lastAnswer && !answer ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Listen to your last answer"
+                accessibilityHint="Replays the most recent saved answer"
+                accessibilityState={{
+                  busy: busy === "speak",
+                  disabled: busy !== null || isRecording,
+                }}
+                disabled={busy !== null || isRecording}
+                onPress={() => void speakAnswer(lastAnswer)}
+                style={({ pressed }) => [
+                  styles.replayLast,
+                  pressed && styles.pressed,
+                  (busy !== null || isRecording) && styles.disabled,
+                ]}
+              >
+                <Ionicons name="play" size={26} color={colors.primary} />
+                <Text style={[styles.replayLastText]}>
+                  Listen to last answer
+                </Text>
+              </Pressable>
+            ) : null}
 
             {!photo ? (
               <View style={styles.main}>
@@ -376,8 +441,8 @@ export default function HomeScreen() {
                       pressed && styles.primaryButtonPressed,
                     ]}
                   >
-                    <Ionicons name="camera" size={22} color={colors.white} />
-                    <Text style={styles.primaryButtonText}>Take a photo</Text>
+                    <Ionicons name="camera" size={26} color={colors.white} />
+                    <Text style={[styles.primaryButtonText]}>Take a photo</Text>
                   </Pressable>
 
                   <Pressable
@@ -391,10 +456,10 @@ export default function HomeScreen() {
                   >
                     <Ionicons
                       name="images-outline"
-                      size={23}
+                      size={26}
                       color={colors.primary}
                     />
-                    <Text style={styles.linkButtonText}>
+                    <Text style={[styles.linkButtonText]}>
                       Choose from library
                     </Text>
                   </Pressable>
@@ -415,7 +480,7 @@ export default function HomeScreen() {
                     disabled: busy !== null || isRecording,
                   }}
                   disabled={busy !== null || isRecording}
-                  onPress={removePhoto}
+                  onPress={requestRemovePhoto}
                   style={({ pressed }) => [
                     styles.backButton,
                     pressed && styles.backButtonPressed,
@@ -424,10 +489,10 @@ export default function HomeScreen() {
                 >
                   <Ionicons
                     name="arrow-back"
-                    size={23}
+                    size={26}
                     color={colors.primary}
                   />
-                  <Text style={styles.backButtonText}>Back to home</Text>
+                  <Text style={[styles.backButtonText]}>Back to home</Text>
                 </Pressable>
 
                 <View style={styles.previewWrap}>
@@ -441,7 +506,7 @@ export default function HomeScreen() {
                     accessibilityRole="button"
                     accessibilityLabel="Remove photo"
                     disabled={busy !== null || isRecording}
-                    onPress={removePhoto}
+                    onPress={requestRemovePhoto}
                     hitSlop={8}
                     style={({ pressed }) => [
                       styles.removePhoto,
@@ -453,10 +518,57 @@ export default function HomeScreen() {
                   </Pressable>
                 </View>
 
+                {confirmRemovePhoto ? (
+                  <View
+                    accessibilityLiveRegion="assertive"
+                    style={[styles.removeConfirm]}
+                  >
+                    <Text
+                      accessibilityRole="header"
+                      style={[styles.removeConfirmTitle]}
+                    >
+                      Remove this photo?
+                    </Text>
+                    <Text style={[styles.removeConfirmHint]}>
+                      Saved answers stay in your history.
+                    </Text>
+                    <View style={styles.removeConfirmActions}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Keep photo"
+                        onPress={() => setConfirmRemovePhoto(false)}
+                        style={({ pressed }) => [
+                          styles.keepPhotoButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={[styles.keepPhotoText]}>Keep photo</Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Confirm remove photo"
+                        onPress={removePhoto}
+                        style={({ pressed }) => [
+                          styles.confirmRemoveButton,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text style={[styles.confirmRemoveText]}>
+                          Remove photo
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={
-                    isRecording ? "Stop recording" : "Ask by voice"
+                    recordingTarget
+                      ? "Stop recording object name"
+                      : isRecording
+                        ? "Stop recording"
+                        : "Ask by voice"
                   }
                   accessibilityHint={
                     isRecording
@@ -465,15 +577,15 @@ export default function HomeScreen() {
                   }
                   accessibilityState={{
                     busy: busy === "transcribe",
-                    disabled: !imageId || busy !== null,
+                    disabled: voiceDisabled,
                   }}
-                  disabled={!imageId || busy !== null}
-                  onPress={recordQuestion}
+                  disabled={voiceDisabled}
+                  onPress={() => recordQuestion()}
                   style={({ pressed }) => [
                     styles.voiceButton,
                     isRecording && styles.voiceButtonRecording,
                     pressed && styles.voiceButtonPressed,
-                    (!imageId || busy !== null) && styles.disabled,
+                    voiceDisabled && styles.disabled,
                   ]}
                 >
                   {busy === "transcribe" ? (
@@ -481,19 +593,19 @@ export default function HomeScreen() {
                   ) : (
                     <Ionicons
                       name={isRecording ? "stop-circle" : "mic"}
-                      size={34}
+                      size={38}
                       color={colors.white}
                     />
                   )}
                   <View style={styles.voiceButtonCopy}>
-                    <Text style={styles.voiceButtonTitle}>
+                    <Text style={[styles.voiceButtonTitle]}>
                       {busy === "transcribe"
                         ? "Transcribing…"
                         : isRecording
                           ? "Stop recording"
                           : "Ask by voice"}
                     </Text>
-                    <Text style={styles.voiceButtonHint}>
+                    <Text style={[styles.voiceButtonHint]}>
                       {isRecording
                         ? "Tap when you finish speaking"
                         : "Tap and speak your question"}
@@ -517,15 +629,15 @@ export default function HomeScreen() {
                         accessibilityLabel={`${item.label} mode`}
                         accessibilityState={{
                           selected,
-                          disabled: busy !== null || isRecording,
+                          disabled: modeDisabled,
                         }}
-                        disabled={busy !== null || isRecording}
+                        disabled={modeDisabled}
                         onPress={() => selectMode(item.value)}
                         style={({ pressed }) => [
                           styles.modeChip,
                           selected && styles.modeChipSelected,
                           pressed && styles.modeChipPressed,
-                          (busy !== null || isRecording) && styles.disabled,
+                          modeDisabled && styles.disabled,
                         ]}
                       >
                         <Text
@@ -564,13 +676,57 @@ export default function HomeScreen() {
                       placeholderTextColor={colors.muted}
                       multiline
                       maxLength={500}
-                      editable={busy === null && !isRecording}
+                      editable={
+                        busy === null && !isRecording && !confirmRemovePhoto
+                      }
                       style={[
                         styles.input,
                         mode === "find_object" && styles.inputCompact,
                       ]}
                     />
                   </View>
+                ) : null}
+
+                {mode === "find_object" ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      recordingTarget
+                        ? "Stop recording object name"
+                        : "Say the object name"
+                    }
+                    accessibilityHint={
+                      recordingTarget
+                        ? "Tap when you finish speaking"
+                        : "Tap, then say what to look for"
+                    }
+                    accessibilityState={{
+                      busy: busy === "transcribe" && recordingTarget,
+                      disabled: targetDisabled,
+                    }}
+                    disabled={targetDisabled}
+                    onPress={() => recordQuestion(true)}
+                    style={({ pressed }) => [
+                      styles.voiceTargetButton,
+                      pressed && styles.pressed,
+                      targetDisabled && styles.disabled,
+                    ]}
+                  >
+                    {busy === "transcribe" && recordingTarget ? (
+                      <ActivityIndicator color={colors.primary} size="small" />
+                    ) : (
+                      <Ionicons
+                        name={recordingTarget ? "stop-circle" : "mic"}
+                        size={24}
+                        color={colors.primary}
+                      />
+                    )}
+                    <Text style={[styles.voiceTargetText]}>
+                      {recordingTarget
+                        ? "Stop recording object name"
+                        : "Say the object name"}
+                    </Text>
+                  </Pressable>
                 ) : null}
 
                 <Pressable
@@ -592,7 +748,7 @@ export default function HomeScreen() {
                   {busy === "ask" ? (
                     <ActivityIndicator color={colors.white} />
                   ) : (
-                    <Text style={styles.askText}>Get answer</Text>
+                    <Text style={[styles.askText]}>Get answer</Text>
                   )}
                 </Pressable>
 
@@ -605,21 +761,24 @@ export default function HomeScreen() {
                 {answer ? (
                   <View
                     accessibilityLiveRegion="polite"
-                    style={styles.answerCard}
+                    style={[styles.answerCard]}
                   >
                     <View style={styles.answerIcon}>
                       <Ionicons
                         name="volume-high"
-                        size={30}
+                        size={34}
                         color={colors.primary}
                       />
                     </View>
-                    <Text accessibilityRole="header" style={styles.answerTitle}>
+                    <Text
+                      accessibilityRole="header"
+                      style={[styles.answerTitle]}
+                    >
                       {busy === "speak"
                         ? "Preparing your spoken answer"
                         : "Answer ready"}
                     </Text>
-                    <Text accessibilityRole="text" style={styles.answerBody}>
+                    <Text accessibilityRole="text" style={[styles.answerBody]}>
                       {answer}
                     </Text>
                     <Pressable
@@ -637,9 +796,11 @@ export default function HomeScreen() {
                       {busy === "speak" ? (
                         <ActivityIndicator color={colors.white} size="small" />
                       ) : (
-                        <Ionicons name="play" size={20} color={colors.white} />
+                        <Ionicons name="play" size={24} color={colors.white} />
                       )}
-                      <Text style={styles.listenButtonText}>Listen again</Text>
+                      <Text style={[styles.listenButtonText]}>
+                        Listen again
+                      </Text>
                     </Pressable>
                   </View>
                 ) : null}
@@ -671,15 +832,23 @@ const styles = StyleSheet.create({
     maxWidth: 560,
     alignSelf: "center",
   },
-  welcome: {
-    marginBottom: spacing.xl,
+  replayLast: {
+    minHeight: 64,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    marginBottom: spacing.lg,
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    borderColor: colors.primary,
+    backgroundColor: colors.surface,
   },
-  welcomeTitle: {
-    color: colors.ink,
-    fontSize: 34,
-    lineHeight: 42,
+  replayLastText: {
+    color: colors.primary,
+    fontSize: 20,
+    lineHeight: 26,
     fontWeight: "800",
-    letterSpacing: -0.6,
   },
   main: {
     flex: 1,
@@ -830,8 +999,8 @@ const styles = StyleSheet.create({
     paddingRight: spacing.sm,
   },
   modeChip: {
-    minHeight: 44,
-    paddingHorizontal: spacing.lg,
+    minHeight: 60,
+    paddingHorizontal: spacing.xl,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: radius.pill,
@@ -848,8 +1017,8 @@ const styles = StyleSheet.create({
   },
   modeChipText: {
     color: colors.primary,
-    fontSize: 16,
-    lineHeight: 22,
+    fontSize: 20,
+    lineHeight: 26,
     fontWeight: "700",
   },
   modeChipTextSelected: {
@@ -973,6 +1142,77 @@ const styles = StyleSheet.create({
   },
   listenButtonText: {
     color: colors.white,
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: "800",
+  },
+  removeConfirm: {
+    gap: spacing.sm,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    borderWidth: 2,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  removeConfirmTitle: {
+    color: colors.ink,
+    fontSize: 20,
+    lineHeight: 26,
+    fontWeight: "800",
+  },
+  removeConfirmHint: {
+    color: colors.muted,
+    fontSize: 16,
+    lineHeight: 22,
+  },
+  removeConfirmActions: {
+    flexDirection: "row",
+    gap: spacing.sm,
+  },
+  keepPhotoButton: {
+    flex: 1,
+    minHeight: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+    backgroundColor: colors.surface,
+  },
+  keepPhotoText: {
+    color: colors.primary,
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: "800",
+  },
+  confirmRemoveButton: {
+    flex: 1,
+    minHeight: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.pill,
+    backgroundColor: colors.error,
+  },
+  confirmRemoveText: {
+    color: colors.white,
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: "800",
+  },
+  voiceTargetButton: {
+    minHeight: 56,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    paddingHorizontal: spacing.lg,
+    borderRadius: radius.pill,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+    backgroundColor: colors.surface,
+  },
+  voiceTargetText: {
+    color: colors.primary,
     fontSize: 18,
     lineHeight: 24,
     fontWeight: "800",
