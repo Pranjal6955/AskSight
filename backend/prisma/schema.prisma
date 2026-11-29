@@ -31,7 +31,6 @@ model User {
   images  Image[]
   history HistoryEntry[]
   sessions Session[]
-  reminders Reminder[]
   conversations Conversation[]
   messages Message[]
 }
@@ -84,25 +83,6 @@ model HistoryEntry {
   image Image @relation(fields: [imageId], references: [id], onDelete: Cascade)
 
   @@index([ownerId, createdAt])
-}
-
-// A user reminder or to-do item. A to-do without dueAt is an open task.
-model Reminder {
-  id          String    @id @default(cuid())
-  ownerId     String
-  title       String
-  notes       String?
-  dueAt       DateTime?
-  timezone    String?
-  status      String    @default("open")
-  source      String    @default("manual")
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  completedAt DateTime?
-
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-
-  @@index([ownerId, status, dueAt])
 }
 
 model Conversation {

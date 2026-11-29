@@ -69,11 +69,10 @@ See [`backend/model/README.md`](backend/model/README.md) for notebook details an
 
 ## Planned features
 
-Planned next features are documented in [`docs/feature-plan-multiturn-reminders-quick-actions.md`](docs/feature-plan-multiturn-reminders-quick-actions.md):
+Planned next features are documented in [`docs/feature-plan-multiturn-quick-actions.md`](docs/feature-plan-multiturn-quick-actions.md):
 
 - Multi-turn follow-up on the same image
 - Quick action modes (Describe, Read text, Find object, Read label)
-- Simple reminders/to-dos (confirmed, non-autonomous)
 
 ## Documentation
 
@@ -81,4 +80,4 @@ Planned next features are documented in [`docs/feature-plan-multiturn-reminders-
 - [Model README](backend/model/README.md)
 - [Mobile app README](ui/README.md)
 - [API contracts](docs/api-contracts.md)
-- [Feature plan](docs/feature-plan-multiturn-reminders-quick-actions.md)
+- [Feature plan](docs/feature-plan-multiturn-quick-actions.md)

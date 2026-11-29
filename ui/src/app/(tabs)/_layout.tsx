@@ -103,20 +103,6 @@ export default function TabsLayout() {
           }}
         />
         <Tabs.Screen
-          name="reminders"
-          options={{
-            title: "Reminders",
-            tabBarAccessibilityLabel: "Reminders",
-            tabBarIcon: ({ focused }) => (
-              <Ionicons
-                name={focused ? "checkbox" : "checkbox-outline"}
-                size={24}
-                color={focused ? colors.primary : colors.muted}
-              />
-            ),
-          }}
-        />
-        <Tabs.Screen
           name="account"
           options={{
             title: "Account",

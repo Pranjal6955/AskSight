@@ -111,5 +111,5 @@ ruff format --check .
 ## Related docs
 
 - [API contracts](../docs/api-contracts.md)
-- [Feature plan: follow-up, quick actions, reminders](../docs/feature-plan-multiturn-reminders-quick-actions.md)
+- [Feature plan: follow-up, quick actions](../docs/feature-plan-multiturn-quick-actions.md)
 - [Model README](model/README.md)

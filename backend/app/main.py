@@ -20,7 +20,6 @@ from app.api import (  # noqa: E402
     history,
     images,
     metrics,
-    reminders,
     speech,
 )
 from app.core.inference import get_inference_service  # noqa: E402
@@ -75,7 +74,7 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=_cors_origins(),
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         expose_headers=["X-Request-ID"],
     )
@@ -87,7 +86,6 @@ def create_app() -> FastAPI:
     application.include_router(ask.router)
     application.include_router(history.router)
     application.include_router(conversations.router)
-    application.include_router(reminders.router)
     application.include_router(speech.router)
 
     return application

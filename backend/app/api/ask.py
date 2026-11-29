@@ -173,6 +173,7 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
             "history_persist_failed request_id=%s image_id=%s",
             get_request_id(),
             record.id,
+            exc_info=True,
         )
         # Keep the usable inference result available to the caller. The answer
         # was produced successfully; only history persistence failed.

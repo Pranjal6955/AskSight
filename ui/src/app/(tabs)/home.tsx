@@ -29,7 +29,6 @@ import {
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { scheduleReminderNotification } from "@/lib/notifications";
 import { useSpeech } from "@/lib/useSpeech";
 import { cardShadow, colors, radius, spacing, tabBarSpace } from "@/theme";
 
@@ -60,8 +59,6 @@ export default function HomeScreen() {
   const [thread, setThread] = useState<
     { id: string; role: "user" | "assistant"; content: string }[]
   >([]);
-  const [pendingReminder, setPendingReminder] =
-    useState<api.ReminderParseResponse | null>(null);
   const [busy, setBusy] = useState<"upload" | "transcribe" | "ask" | null>(
     null,
   );
@@ -94,7 +91,6 @@ export default function HomeScreen() {
     setAnswer(null);
     setConversationId(null);
     setThread([]);
-    setPendingReminder(null);
     setError(null);
     setBusy("upload");
 
@@ -173,7 +169,6 @@ export default function HomeScreen() {
     setAnswer(null);
     setConversationId(null);
     setThread([]);
-    setPendingReminder(null);
     setError(null);
     setConfirmRemovePhoto(false);
   }
@@ -184,7 +179,6 @@ export default function HomeScreen() {
     setAnswer(null);
     setConversationId(null);
     setThread([]);
-    setPendingReminder(null);
     setError(null);
     if (next !== "custom") setQuestion("");
   }
@@ -251,81 +245,8 @@ export default function HomeScreen() {
     }
   }
 
-  async function confirmPendingReminder() {
-    if (!pendingReminder?.draft) return;
-    setBusy("ask");
-    setError(null);
-    try {
-      const { draft } = pendingReminder;
-      const created = await withAuth((token) =>
-        api.createReminder(token, {
-          title: draft.title,
-          notes: draft.notes,
-          due_at: draft.due_at,
-          timezone: draft.timezone,
-          source: "assistant",
-        }),
-      );
-      void scheduleReminderNotification({
-        id: created.id,
-        title: created.title,
-        dueAt: created.due_at,
-      });
-      setPendingReminder(null);
-      setQuestion("");
-      const savedMsg = `Saved reminder: ${draft.title}`;
-      setAnswer(savedMsg);
-      await speech.play(savedMsg);
-    } catch (cause) {
-      await reportError(
-        cause instanceof Error ? cause.message : "Could not save reminder.",
-      );
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function askQuestion() {
     const trimmed = question.trim();
-    if (pendingReminder?.draft && trimmed) {
-      if (/^(yes|confirm|save|ok|okay|do it)\b/i.test(trimmed)) {
-        await confirmPendingReminder();
-        return;
-      }
-      if (/^(no|cancel|nevermind|never mind|stop)\b/i.test(trimmed)) {
-        setPendingReminder(null);
-        setQuestion("");
-        return;
-      }
-    }
-
-    const looksLikeReminder =
-      /^\s*(remind me|set a reminder|don't let me forget|remember to|note down|schedule|add .+ to my|to-?do:|mark .+ (?:done|completed)|delete .+ reminder)/i.test(
-        trimmed,
-      );
-
-    if (looksLikeReminder && trimmed) {
-      setBusy("ask");
-      setError(null);
-      setPendingReminder(null);
-      try {
-        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-        const parsed = await withAuth((token) =>
-          api.parseReminder(token, { text: trimmed, timezone: tz }),
-        );
-        setPendingReminder(parsed);
-        await speech.play(
-          parsed.clarification_question ?? parsed.confirmation_text,
-        );
-      } catch (cause) {
-        await reportError(
-          cause instanceof Error ? cause.message : "Could not parse reminder.",
-        );
-      } finally {
-        setBusy(null);
-      }
-      return;
-    }
 
     if (
       !imageId ||
@@ -338,7 +259,6 @@ export default function HomeScreen() {
     setBusy("ask");
     setError(null);
     setAnswer(null);
-    setPendingReminder(null);
     try {
       const result = await withAuth((token) =>
         api.ask(token, {
@@ -779,8 +699,8 @@ export default function HomeScreen() {
                       <View
                         key={msg.id}
                         style={{
-                          padding: 12,
-                          borderRadius: 14,
+                          padding: 16,
+                          borderRadius: 16,
                           backgroundColor:
                             msg.role === "user"
                               ? colors.accentSoft
@@ -791,75 +711,31 @@ export default function HomeScreen() {
                       >
                         <Text
                           style={{
-                            fontSize: 12,
+                            fontSize: 14,
                             fontWeight: "800",
-                            color: colors.muted,
+                            color:
+                              msg.role === "user"
+                                ? colors.primary
+                                : colors.muted,
                             textTransform: "uppercase",
-                            marginBottom: 2,
+                            letterSpacing: 0.5,
+                            marginBottom: 6,
                           }}
                         >
                           {msg.role === "user" ? "You" : "AskSight"}
                         </Text>
-                        <Text style={{ fontSize: 15, color: colors.ink }}>
+                        <Text
+                          style={{
+                            fontSize: 18,
+                            lineHeight: 26,
+                            fontWeight: "500",
+                            color: colors.ink,
+                          }}
+                        >
                           {msg.content}
                         </Text>
                       </View>
                     ))}
-                  </View>
-                ) : null}
-
-                {pendingReminder ? (
-                  <View
-                    accessibilityLiveRegion="polite"
-                    style={styles.answerCard}
-                  >
-                    <Text style={{ fontSize: 13, fontWeight: "800", color: colors.primary, textTransform: "uppercase" }}>
-                      Confirm Reminder
-                    </Text>
-                    <Text style={{ fontSize: 17, fontWeight: "700", color: colors.ink, marginTop: 4 }}>
-                      {pendingReminder.clarification_question ??
-                        pendingReminder.confirmation_text}
-                    </Text>
-                    {pendingReminder.draft ? (
-                      <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
-                        <Pressable
-                          onPress={() => void confirmPendingReminder()}
-                          disabled={busy === "ask"}
-                          accessibilityRole="button"
-                          accessibilityLabel="Confirm reminder"
-                          style={{
-                            flex: 1,
-                            height: 48,
-                            borderRadius: 14,
-                            backgroundColor: colors.primary,
-                            justifyContent: "center",
-                            alignItems: "center",
-                          }}
-                        >
-                          <Text style={{ fontWeight: "800", color: colors.surface, fontSize: 16 }}>
-                            Confirm
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={() => setPendingReminder(null)}
-                          accessibilityRole="button"
-                          accessibilityLabel="Cancel reminder"
-                          style={{
-                            paddingHorizontal: 16,
-                            height: 48,
-                            borderRadius: 14,
-                            justifyContent: "center",
-                            alignItems: "center",
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                          }}
-                        >
-                          <Text style={{ fontWeight: "700", color: colors.ink }}>
-                            Cancel
-                          </Text>
-                        </Pressable>
-                      </View>
-                    ) : null}
                   </View>
                 ) : null}
 

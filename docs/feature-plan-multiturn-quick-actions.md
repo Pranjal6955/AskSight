@@ -1,17 +1,16 @@
-# AskSight Feature Plan: Multi-turn Follow-up, Quick Actions, and Simple Reminders
+# AskSight Feature Plan: Multi-turn Follow-up and Quick Actions
 
-**Status:** Phase 1 (Quick Action Modes), Phase 2 (Multi-turn `/ask`), and Phase 3 (Simple Reminders CRUD + OpenRouter/rule-based parser + UI tab) implemented; `/conversations` list/detail endpoints and device push notifications remaining
+**Status:** Phase 1 (Quick Action Modes), Phase 2 (Multi-turn `/ask`), and `/conversations` list/detail endpoints implemented
 **Last updated:** 29 November 2026
 
-This doc describes three features to add next. It follows the existing AskSight conventions: FastAPI backend, Expo mobile app, bearer-token auth, human-readable `detail` errors, ownership returns `404` (never `403`), and HF Space for model inference while AWS backend stays lightweight.
+This doc describes two features to add next. It follows the existing AskSight conventions: FastAPI backend, Expo mobile app, bearer-token auth, human-readable `detail` errors, ownership returns `404` (never `403`), and HF Space for model inference while AWS backend stays lightweight.
 
-## Why these three
+## Why these two
 
 | Feature | User value | Effort | Fits current app |
 |---|---|---:|---|
 | Multi-turn follow-up | Ask “What about the left side?” without repeating context | Medium | Extends existing `/ask` + history |
 | Quick action modes | One-tap common tasks: Read text, Describe scene, Find object | Low | Mostly UI + prompt presets |
-| Simple reminders/to-dos | “Remind me to take medicine at 9 PM” | Medium | New small DB/API; no autonomous agent |
 
 **Not in this plan:** full autonomous agent, document RAG, live video object tracking, face recognition. These need more infra, privacy review, or model capability than the current MVP.
 
@@ -235,142 +234,6 @@ Rules:
 - **Overconfident OCR:** prompt must say “do not guess unclear text”.
 - **Model quality:** read-text/label accuracy depends on image quality and fine-tune data.
 
-## 3. Simple Reminders / To-dos (No autonomous agent)
-
-### Goal
-
-Let users create reminders and to-do items by voice or text. This is a **simple tool-calling assistant**, not an autonomous agent.
-
-### What “simple agent” means here
-
-The system can:
-- detect intent: create/list/complete/delete reminder;
-- extract fields: title, time, notes;
-- ask for confirmation before saving;
-- save through normal API.
-
-It should **not**:
-- run background multi-step plans;
-- call arbitrary external tools;
-- take actions without confirmation;
-- claim it completed something unless DB write succeeded.
-
-### User experience
-
-Examples:
-- “Remind me to take medicine at 9 PM.”
-- “Add milk to my shopping list.”
-- “What are my reminders?”
-- “Mark medicine reminder as done.”
-
-Flow:
-1. User speaks/types request.
-2. Backend parses intent into structured draft.
-3. App shows confirmation card: “Create reminder: Take medicine, today 9:00 PM?”
-4. User confirms → backend saves.
-
-### Data model
-
-```prisma
-model Reminder {
-  id          String    @id @default(cuid())
-  ownerId     String
-  title       String
-  notes       String?
-  dueAt       DateTime?
-  timezone    String?   // IANA, e.g. Asia/Kolkata
-  status      String    @default("open") // open | completed | cancelled
-  source      String    @default("manual") // manual | voice | assistant
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  completedAt DateTime?
-
-  owner User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-
-  @@index([ownerId, status, dueAt])
-}
-```
-
-For v1, reminders and to-dos can share one table. A todo without `dueAt` is just an open task.
-
-### API
-
-#### `POST /reminders/parse` (optional but useful)
-
-Turns natural language into a draft; does not save.
-
-Request:
-
-```json
-{ "text": "Remind me to take medicine at 9 PM", "timezone": "Asia/Kolkata" }
-```
-
-Response:
-
-```json
-{
-  "intent": "create_reminder",
-  "draft": {
-    "title": "Take medicine",
-    "due_at": "2026-11-29T21:00:00+05:30",
-    "timezone": "Asia/Kolkata",
-    "needs_confirmation": true
-  },
-  "confirmation_text": "Create reminder: Take medicine at 9:00 PM today?"
-}
-```
-
-If parsing is uncertain, return `needs_confirmation=true` and a clarifying question.
-
-#### `POST /reminders`
-
-Creates reminder after confirmation.
-
-```json
-{
-  "title": "Take medicine",
-  "notes": "After dinner",
-  "due_at": "2026-11-29T21:00:00+05:30",
-  "timezone": "Asia/Kolkata",
-  "source": "assistant"
-}
-```
-
-#### `GET /reminders?status=open&limit=20&cursor=...`
-
-Paginated, newest or due-soon first (decide and document).
-
-#### `PATCH /reminders/{id}`
-
-Update title/due time/status.
-
-#### `DELETE /reminders/{id}`
-
-Delete reminder. `404` if not owned.
-
-### Notifications
-
-AWS free tier backend can store reminders, but **reliable push notifications** need a push provider.
-
-**V1 simple option:**
-- Store reminders in DB.
-- Show due reminders when app opens / pulls list.
-- Local device notification if app has permission and reminder was scheduled while app active.
-
-**Better option:**
-- Expo Push Notifications + device push token table.
-- Background scheduler/worker checks due reminders and sends push.
-- Free tier caveat: always-on scheduler/worker may not fit comfortably; can use external cron/managed scheduler later.
-
-Document this limitation clearly in UI: “Reminders are saved in your account. Push alerts depend on notification permission and device delivery.”
-
-### Safety / UX rules
-
-- Always confirm before create/update/delete when action came from voice/assistant parsing.
-- Read confirmation aloud via existing TTS.
-- For ambiguous times (“tomorrow morning”), ask user to pick a time.
-- Never delete all reminders from a voice command without explicit confirmation.
-
 ## AWS Free Tier + HF Space Constraints
 
 | Area | Constraint | Plan |
@@ -378,23 +241,18 @@ Document this limitation clearly in UI: “Reminders are saved in your account. 
 | AWS backend | No GPU, limited CPU/RAM | Keep backend as API/proxy; do not run model locally. |
 | HF Space A10 | Cold starts / queue / quota | Keep prompts short; cap follow-up history; show loading state. |
 | Database | Small free Postgres/Neon limits | Index by owner/date; paginate; avoid storing large blobs in DB. |
-| Notifications | No reliable always-on worker guarantee on free tier | Start with in-app reminders/local notifications; add push worker later. |
-| Speech/model cost | External API/Space usage | Rate-limit parse/ask endpoints; cache nothing sensitive. |
+| Speech/model cost | External API/Space usage | Rate-limit ask endpoint; cache nothing sensitive. |
 
 ## Suggested rollout
 
 1. **Phase 1 — Quick action modes**: lowest risk, no DB migration.
 2. **Phase 2 — Multi-turn follow-up**: add conversation/message model and HF Space history input.
-3. **Phase 3 — Simple reminders**: add reminder CRUD, then voice parsing/confirmation, then notifications.
 
 ## Acceptance checklist
 
 - [x] Quick mode buttons send correct mode and backend uses server-owned prompt templates.
 - [x] Follow-up question with `conversation_id` uses same image and recent turns.
 - [x] Conversation/history access is owner-only; foreign ids return `404`.
-- [x] Reminder parse never auto-saves without confirmation.
-- [x] Reminder CRUD covered by API tests.
 - [x] `/ask` backward compatibility preserved for old clients (`image_id`, optional `question`).
 - [x] `GET /conversations`, `GET /conversations/{id}`, `DELETE /conversations/{id}` endpoints implemented.
-- [x] Local/push reminder notifications implemented.
 - [x] Docs updated in `docs/api-contracts.md` when implemented.
