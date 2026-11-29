@@ -51,8 +51,7 @@
         "expo-image-picker",
         {
           "photosPermission": "AskSight uses your photos to answer your questions.",
-          "cameraPermission": "AskSight uses your camera to answer your questions.",
-          "microphonePermission": false
+          "cameraPermission": "AskSight uses your camera to answer your questions."
         }
       ],
       [
