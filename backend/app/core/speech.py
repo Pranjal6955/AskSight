@@ -24,8 +24,9 @@ MAX_AUDIO_BYTES = 15 * 1024 * 1024
 DEFAULT_STT_MODEL = "saaras:v4"
 DEFAULT_TTS_MODEL = "bulbul:v4-flash"
 DEFAULT_TTS_SPEAKER = "shubh_enhi_companion"  # calm Hinglish, not the ad-style default
-DEFAULT_TTS_PACE = 1.35  # 1.0 is provider default; this reads briskly for short answers
-DEFAULT_TTS_LOUDNESS = 1.2
+DEFAULT_TTS_PACE = 1.0
+DEFAULT_TTS_LOUDNESS = 1.0
+DEFAULT_TTS_TEMPERATURE = 0.01  # provider default 0.6 makes voice and pace vary per call
 
 
 class SpeechTimeout(Exception):
@@ -108,6 +109,7 @@ class SarvamSpeechService:
             "speech_sample_rate": 24000,
             "pace": DEFAULT_TTS_PACE,
             "loudness": DEFAULT_TTS_LOUDNESS,
+            "temperature": DEFAULT_TTS_TEMPERATURE,
             "enable_preprocessing": True,
         }
         try:

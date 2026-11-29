@@ -100,6 +100,10 @@ The checkpoint can be a full model directory or a LoRA adapter directory contain
 
 Sarvam STT/TTS is proxied through `/stt` and `/tts`. Set `SARVAM_API_KEY` to enable real speech; if empty, speech endpoints return `503`.
 
+## Answer polish
+
+Set `OPENROUTER_API_KEY` to rewrite each answer into grammatical spoken sentences before it is saved and read aloud. With no key, or if the LLM fails, the original answer is kept. Model and endpoint are configurable with `ANSWER_WRITER_MODEL` and `ANSWER_WRITER_BASE_URL`.
+
 ## Tests and checks
 
 ```bash

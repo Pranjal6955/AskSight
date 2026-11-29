@@ -172,6 +172,39 @@ export type HistoryPage = {
   has_more: boolean;
 };
 
+export type ConversationSummary = {
+  id: string;
+  image_id: string;
+  image_url: string;
+  title: string | null;
+  last_message_at: string;
+  message_count: number;
+};
+
+export type ConversationPage = {
+  items: ConversationSummary[];
+  next_cursor: string | null;
+  has_more: boolean;
+};
+
+export type ConversationMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  model_version: string | null;
+  created_at: string;
+};
+
+export type ConversationDetail = {
+  id: string;
+  image_id: string;
+  image_url: string;
+  title: string | null;
+  created_at: string;
+  updated_at: string;
+  messages: ConversationMessage[];
+};
+
 async function formFile(
   uri: string,
   name: string,
@@ -335,6 +368,37 @@ export function deleteHistoryItem(
   });
 }
 
+export function conversations(
+  accessToken: string,
+  limit = 20,
+  cursor?: string | null,
+): Promise<ConversationPage> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  return request(`/conversations?${params.toString()}`, {
+    headers: authHeaders(accessToken),
+  });
+}
+
+export function conversation(
+  accessToken: string,
+  conversationId: string,
+): Promise<ConversationDetail> {
+  return request(`/conversations/${encodeURIComponent(conversationId)}`, {
+    headers: authHeaders(accessToken),
+  });
+}
+
+export function deleteConversation(
+  accessToken: string,
+  conversationId: string,
+): Promise<void> {
+  return request(`/conversations/${encodeURIComponent(conversationId)}`, {
+    method: "DELETE",
+    headers: authHeaders(accessToken),
+  });
+}
+
 export function signup(input: {
   name: string;
   email: string;
@@ -375,4 +439,3 @@ export function logout(refreshToken: string): Promise<void> {
     body: JSON.stringify({ refresh_token: refreshToken }),
   });
 }
-

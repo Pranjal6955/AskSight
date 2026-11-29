@@ -2,6 +2,9 @@ import {
   API_URL,
   ApiError,
   ask,
+  conversation,
+  conversations,
+  deleteConversation,
   history,
   login,
   logout,
@@ -103,6 +106,49 @@ describe("API requests", () => {
     expect(fetchMock().mock.calls[0][1].headers).toEqual({
       Authorization: "Bearer access",
     });
+  });
+
+  it("loads a conversation detail with the access token", async () => {
+    const detail = { id: "conv/1", messages: [] };
+    fetchMock().mockResolvedValue(jsonResponse(detail));
+
+    await expect(conversation("access", "conv/1")).resolves.toEqual(detail);
+    expect(fetchMock()).toHaveBeenCalledWith(
+      `${API_URL}/conversations/conv%2F1`,
+      {
+        headers: { Authorization: "Bearer access" },
+      },
+    );
+  });
+
+  it("builds the conversation list query with limit and cursor", async () => {
+    fetchMock().mockResolvedValue(
+      jsonResponse({ items: [], next_cursor: null, has_more: false }),
+    );
+
+    await conversations("access", 5, "conv/1");
+
+    const url = new URL(fetchMock().mock.calls[0][0] as string);
+    expect(url.pathname).toBe("/conversations");
+    expect(url.searchParams.get("limit")).toBe("5");
+    expect(url.searchParams.get("cursor")).toBe("conv/1");
+    expect(fetchMock().mock.calls[0][1].headers).toEqual({
+      Authorization: "Bearer access",
+    });
+  });
+
+  it("deletes a conversation with the access token", async () => {
+    fetchMock().mockResolvedValue(jsonResponse(undefined, 204));
+
+    await deleteConversation("access", "conv/1");
+
+    expect(fetchMock()).toHaveBeenCalledWith(
+      `${API_URL}/conversations/conv%2F1`,
+      {
+        method: "DELETE",
+        headers: { Authorization: "Bearer access" },
+      },
+    );
   });
 
   it("builds a streamable speech URL for native players", () => {

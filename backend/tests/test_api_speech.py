@@ -267,8 +267,9 @@ class TestSarvamService(unittest.TestCase):
             self.assertIn(b'"output_audio_codec":"mp3"', body)
             self.assertIn(b'"language_code":"hi-IN"', body)
             self.assertIn(b'"speaker":"shubh_enhi_companion"', body)
-            self.assertIn(b'"pace":1.35', body)
-            self.assertIn(b'"loudness":1.2', body)
+            self.assertIn(b'"pace":1.0', body)
+            self.assertIn(b'"loudness":1.0', body)
+            self.assertIn(b'"temperature":0.01', body)
             self.assertIn(b'"enable_preprocessing":true', body)
             return httpx.Response(200, content=b"mp3-bytes")
 

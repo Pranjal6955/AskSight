@@ -387,9 +387,9 @@ timed out. **503** — no API key configured.
 
 Generated speech is returned as bytes, not base64 inside JSON — a base64
 payload would inflate it by a third and force the whole clip through memory.
-Speech is generated at 1.35x pace and 1.2x loudness with the
-`shubh_enhi_companion` Hinglish voice; it is not stored on the server and is
-discarded after the response.
+Speech is generated at 1.0x pace, 1.0x loudness and 0.01 temperature (low
+variation) with the `shubh_enhi_companion` Hinglish voice; it is not stored on
+the server and is discarded after the response.
 
 ### `GET /tts`
 

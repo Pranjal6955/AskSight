@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.images import GONE, owned_image
 from app.core import images as image_checks
+from app.core.answers import normalize_answer, rewrite_answer
 from app.core.dependencies import get_current_user
 from app.core.inference import InferenceUnavailable, get_inference_service
 from app.core.middleware import get_request_id
@@ -90,8 +91,11 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
                 f"{'User' if m.role == 'user' else 'Assistant'}: {m.content}"
                 for m in reversed(recent)
             ]
-            context_block = "\n".join(lines)[-1500:]
-            prompt = f"Previous conversation:\n{context_block}\n\nCurrent question: {prompt}"
+            while len(lines) > 1 and sum(len(line) + 1 for line in lines) > 1500:
+                lines.pop(0)
+            prompt = (
+                f"Previous conversation:\n{'\n'.join(lines)}\n\nCurrent question: {prompt or ''}"
+            )
 
     try:
         service = await asyncio.to_thread(get_inference_service)
@@ -125,22 +129,28 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     inference_ms = round((time.perf_counter() - started) * 1000, 1)
+    answer = normalize_answer(await rewrite_answer(answer, payload.question))
 
     model_version = service.model_version
     persist_started = time.perf_counter()
     user_q = history_question(payload.mode, payload.question)
+    is_followup = payload.conversation_id is not None
     try:
-        entry = await db.historyentry.create(
-            data={
-                "ownerId": current_user.id,
-                "imageId": record.id,
-                # Keep fixed modes legible in history despite the required
-                # question column in the database.
-                "question": user_q,
-                "answer": answer,
-                "modelVersion": model_version,
-            }
-        )
+        # Follow-ups live only in their conversation; history shows one row
+        # per chat, not every turn inside it.
+        entry = None
+        if not is_followup:
+            entry = await db.historyentry.create(
+                data={
+                    "ownerId": current_user.id,
+                    "imageId": record.id,
+                    # Keep fixed modes legible in history despite the required
+                    # question column in the database.
+                    "question": user_q,
+                    "answer": answer,
+                    "modelVersion": model_version,
+                }
+            )
         if conversation is None:
             conversation = await db.conversation.create(
                 data={
@@ -157,7 +167,7 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
                 "content": user_q,
             }
         )
-        await db.message.create(
+        assistant_message = await db.message.create(
             data={
                 "conversationId": conversation.id,
                 "ownerId": current_user.id,
@@ -167,8 +177,8 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
             }
         )
     except Exception:
-        # The answer was produced; losing only the history row is logged, and
-        # the caller is told plainly instead of getting an empty page later.
+        # The answer was produced; failed persistence is logged and the caller
+        # is told plainly instead of getting an empty page later.
         logger.error(
             "history_persist_failed request_id=%s image_id=%s",
             get_request_id(),
@@ -200,9 +210,9 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
     )
 
     return AskResponse(
-        entry_id=entry.id,
+        entry_id=entry.id if entry else assistant_message.id,
         conversation_id=conversation.id if conversation else None,
         answer=answer,
         model_version=model_version,
-        created_at=entry.createdAt,
+        created_at=entry.createdAt if entry else assistant_message.createdAt,
     )

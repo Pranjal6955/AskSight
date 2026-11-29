@@ -16,22 +16,51 @@ import {
   useSafeAreaInsets,
 } from "react-native-safe-area-context";
 
-import type { HistoryItem } from "@/lib/api";
+import type { ConversationSummary, HistoryItem } from "@/lib/api";
 import * as api from "@/lib/api";
 import { API_URL } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useSpeech } from "@/lib/useSpeech";
 import { cardShadow, colors, radius, spacing, tabBarSpace } from "@/theme";
 
+type HistoryRow =
+  | {
+      kind: "question";
+      id: string;
+      title: string;
+      imageUrl: string;
+      date: string;
+      searchText: string;
+      item: HistoryItem;
+    }
+  | {
+      kind: "conversation";
+      id: string;
+      title: string;
+      imageUrl: string;
+      date: string;
+      searchText: string;
+      item: ConversationSummary;
+    };
+
 export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
   const { accessToken, withAuth } = useAuth();
   const [items, setItems] = useState<HistoryItem[]>([]);
+  const [conversationItems, setConversationItems] = useState<
+    ConversationSummary[]
+  >([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deletePromptId, setDeletePromptId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteConversationId, setDeleteConversationId] = useState<
+    string | null
+  >(null);
+  const [deletingConversationId, setDeletingConversationId] = useState<
+    string | null
+  >(null);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
@@ -60,10 +89,17 @@ export default function HistoryScreen() {
       let active = true;
       setLoading(true);
       setError(null);
-      void withAuth((token) => api.history(token))
-        .then((page) => {
+      void withAuth(async (token) => ({
+        page: await api.history(token),
+        conversations: await api
+          .conversations(token)
+          .then((result) => result.items)
+          .catch(() => [] as ConversationSummary[]),
+      }))
+        .then(({ page, conversations }) => {
           if (active) {
             setItems(page.items);
+            setConversationItems(conversations);
             setNextCursor(page.next_cursor);
             setHasMore(page.has_more);
           }
@@ -128,6 +164,29 @@ export default function HistoryScreen() {
     }
   }
 
+  async function deleteConversationItem(item: ConversationSummary) {
+    setDeletingConversationId(item.id);
+    setError(null);
+    try {
+      await withAuth((token) => api.deleteConversation(token, item.id));
+      setConversationItems((current) =>
+        current.filter((conversation) => conversation.id !== item.id),
+      );
+      setSelectedIds((current) =>
+        current.filter((selectedId) => selectedId !== item.id),
+      );
+      setDeleteConversationId(null);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not delete this conversation.",
+      );
+    } finally {
+      setDeletingConversationId(null);
+    }
+  }
+
   function toggleSelected(id: string) {
     setSelectedIds((current) =>
       current.includes(id)
@@ -143,32 +202,45 @@ export default function HistoryScreen() {
   }
 
   async function deleteSelected() {
-    const targets = visibleItems.filter((item) =>
-      selectedIds.includes(item.id),
-    );
+    const targets = visibleRows.filter((row) => selectedIds.includes(row.id));
     if (targets.length === 0 || bulkDeleting) return;
 
     setBulkDeleting(true);
     setError(null);
     const results = await Promise.allSettled(
-      targets.map((item) =>
-        withAuth((token) => api.deleteHistoryItem(token, item.id)),
+      targets.map((row) =>
+        withAuth((token) =>
+          row.kind === "conversation"
+            ? api.deleteConversation(token, row.id)
+            : api.deleteHistoryItem(token, row.id),
+        ),
       ),
     );
-    const deletedIds = new Set(
-      targets
-        .filter((_, index) => results[index].status === "fulfilled")
-        .map((item) => item.id),
+    const deletedRows = targets.filter(
+      (_, index) => results[index].status === "fulfilled",
     );
-    const failedCount = targets.length - deletedIds.size;
-    setItems((current) => current.filter((item) => !deletedIds.has(item.id)));
+    const deletedQuestionIds = new Set(
+      deletedRows.filter((row) => row.kind === "question").map((row) => row.id),
+    );
+    const deletedConversationIds = new Set(
+      deletedRows
+        .filter((row) => row.kind === "conversation")
+        .map((row) => row.id),
+    );
+    const failedCount = targets.length - deletedRows.length;
+    setItems((current) =>
+      current.filter((item) => !deletedQuestionIds.has(item.id)),
+    );
+    setConversationItems((current) =>
+      current.filter((chat) => !deletedConversationIds.has(chat.id)),
+    );
     setSelectedIds([]);
     setSelectionMode(false);
     setConfirmBulkDelete(false);
     if (failedCount > 0) {
       setError(
-        deletedIds.size > 0
-          ? `Deleted ${deletedIds.size} item(s). ${failedCount} could not be deleted.`
+        deletedRows.length > 0
+          ? `Deleted ${deletedRows.length} item(s). ${failedCount} could not be deleted.`
           : "Could not delete the selected history items.",
       );
     }
@@ -190,18 +262,42 @@ export default function HistoryScreen() {
     }
   }
 
+  const chatTitles = new Set(
+    conversationItems.map((chat) => chat.title).filter(Boolean),
+  );
+  // A chat's first question is also a history entry; show it only as a chat.
+  const rows: HistoryRow[] = [
+    ...conversationItems.map((item) => ({
+      kind: "conversation" as const,
+      id: item.id,
+      title: item.title || "Conversation",
+      imageUrl: item.image_url,
+      date: item.last_message_at,
+      searchText: `${item.title || "Conversation"} conversation`,
+      item,
+    })),
+    ...items
+      .filter((item) => !chatTitles.has(item.question.slice(0, 120)))
+      .map((item) => ({
+        kind: "question" as const,
+        id: item.id,
+        title: item.question,
+        imageUrl: item.image_url,
+        date: item.created_at,
+        searchText: `${item.question} ${item.answer}`,
+        item,
+      })),
+  ];
+  const totalCount = rows.length;
   const searchTerm = query.trim().toLocaleLowerCase();
-  const visibleItems = items
-    .filter((item) => {
-      if (!searchTerm) return true;
-      return `${item.question} ${item.answer}`
-        .toLocaleLowerCase()
-        .includes(searchTerm);
-    })
+  const visibleRows = rows
+    .filter(
+      (row) =>
+        !searchTerm || row.searchText.toLocaleLowerCase().includes(searchTerm),
+    )
     .sort((left, right) => {
       const dateOrder =
-        new Date(left.created_at).getTime() -
-        new Date(right.created_at).getTime();
+        new Date(left.date).getTime() - new Date(right.date).getTime();
       return sortOrder === "newest" ? -dateOrder : dateOrder;
     });
 
@@ -221,16 +317,16 @@ export default function HistoryScreen() {
             </Text>
             <View style={styles.countBadge}>
               <Text
-                accessibilityLabel={`${items.length}${hasMore ? " or more" : ""} saved entries`}
+                accessibilityLabel={`${totalCount}${hasMore ? " or more" : ""} saved items`}
                 style={styles.countText}
               >
-                {items.length}
+                {totalCount}
                 {hasMore ? "+" : ""}
               </Text>
             </View>
           </View>
 
-          {!loading && items.length > 0 ? (
+          {!loading && rows.length > 0 ? (
             <View style={styles.historyTools}>
               {speech.loading || speech.active || speech.playing ? (
                 <View
@@ -349,6 +445,9 @@ export default function HistoryScreen() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
+                  accessibilityLabel={
+                    selectionMode ? "Cancel selection" : "Select history items"
+                  }
                   accessibilityState={{ selected: selectionMode }}
                   onPress={() => {
                     if (selectionMode) {
@@ -387,39 +486,36 @@ export default function HistoryScreen() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={
-                      visibleItems.length > 0 &&
-                      visibleItems.every((item) =>
-                        selectedIds.includes(item.id),
-                      )
+                      visibleRows.length > 0 &&
+                      visibleRows.every((item) => selectedIds.includes(item.id))
                         ? "Clear selection"
                         : "Select all shown history items"
                     }
                     onPress={() => {
                       const allShownSelected =
-                        visibleItems.length > 0 &&
-                        visibleItems.every((item) =>
+                        visibleRows.length > 0 &&
+                        visibleRows.every((item) =>
                           selectedIds.includes(item.id),
                         );
                       setSelectedIds(
                         allShownSelected
                           ? []
-                          : visibleItems.map((item) => item.id),
+                          : visibleRows.map((item) => item.id),
                       );
                       setConfirmBulkDelete(false);
                     }}
                     style={styles.selectAllButton}
                   >
                     <Text style={styles.selectAllText}>
-                      {visibleItems.length > 0 &&
-                      visibleItems.every((item) =>
-                        selectedIds.includes(item.id),
-                      )
+                      {visibleRows.length > 0 &&
+                      visibleRows.every((item) => selectedIds.includes(item.id))
                         ? "Clear all"
                         : "Select all shown"}
                     </Text>
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel={`Delete ${selectedIds.length} selected items`}
                     accessibilityState={{ disabled: selectedIds.length === 0 }}
                     disabled={selectedIds.length === 0 || bulkDeleting}
                     onPress={() => setConfirmBulkDelete(true)}
@@ -462,6 +558,7 @@ export default function HistoryScreen() {
                     </Pressable>
                     <Pressable
                       accessibilityRole="button"
+                      accessibilityLabel="Confirm bulk delete"
                       accessibilityState={{ busy: bulkDeleting }}
                       disabled={bulkDeleting}
                       onPress={() => void deleteSelected()}
@@ -491,11 +588,11 @@ export default function HistoryScreen() {
               <ActivityIndicator size="large" color={colors.primary} />
               <Text style={styles.loadingText}>Loading history</Text>
             </View>
-          ) : items.length === 0 && error ? (
+          ) : totalCount === 0 && error ? (
             <Text accessibilityRole="alert" style={styles.error}>
               {error}
             </Text>
-          ) : items.length === 0 ? (
+          ) : totalCount === 0 ? (
             <View style={styles.emptyCard}>
               <View style={styles.iconCircle}>
                 <Ionicons
@@ -504,9 +601,9 @@ export default function HistoryScreen() {
                   color={colors.primary}
                 />
               </View>
-              <Text style={styles.emptyTitle}>No questions yet</Text>
+              <Text style={styles.emptyTitle}>No history yet</Text>
               <Text style={styles.emptyCopy}>
-                Questions you ask about photos will appear here.
+                Questions and conversations about photos will appear here.
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -532,7 +629,7 @@ export default function HistoryScreen() {
                   {error}
                 </Text>
               ) : null}
-              {visibleItems.length === 0 ? (
+              {searchTerm && visibleRows.length === 0 ? (
                 <View style={styles.noResults}>
                   <Ionicons
                     name="search-outline"
@@ -545,28 +642,36 @@ export default function HistoryScreen() {
                     onPress={() => {
                       setQuery("");
                       setSelectedIds([]);
+                      setConfirmBulkDelete(false);
                     }}
                   >
                     <Text style={styles.expandText}>Clear search</Text>
                   </Pressable>
                 </View>
               ) : null}
-              {visibleItems.map((item) => {
-                const expanded = expandedId === item.id;
-                const confirmingDelete = deletePromptId === item.id;
-                const deleting = deletingId === item.id;
-                const speaking = speakingId === item.id;
-                const selected = selectedIds.includes(item.id);
+              {visibleRows.map((row) => {
+                const question = row.kind === "question" ? row.item : null;
+                const conversation =
+                  row.kind === "conversation" ? row.item : null;
+                const expanded = question !== null && expandedId === row.id;
+                const confirmingDelete =
+                  question !== null && deletePromptId === row.id;
+                const deleting = deletingId === row.id;
+                const speaking = speakingId === row.id;
+                const selected = selectedIds.includes(row.id);
+                const confirmingConversationDelete =
+                  conversation !== null && deleteConversationId === row.id;
+                const deletingConversation = deletingConversationId === row.id;
 
                 return (
-                  <View key={item.id} style={styles.entry}>
+                  <View key={`${row.kind}-${row.id}`} style={styles.entry}>
                     <View style={styles.entrySummary}>
                       {selectionMode ? (
                         <Pressable
                           accessibilityRole="checkbox"
-                          accessibilityLabel={`Select history item: ${item.question}`}
+                          accessibilityLabel={`Select history item: ${row.title}`}
                           accessibilityState={{ checked: selected }}
-                          onPress={() => toggleSelected(item.id)}
+                          onPress={() => toggleSelected(row.id)}
                           style={styles.checkButton}
                         >
                           <Ionicons
@@ -577,21 +682,25 @@ export default function HistoryScreen() {
                         </Pressable>
                       ) : null}
                       <View style={styles.entryImageFrame}>
-                        {accessToken && !failedImageIds.includes(item.id) ? (
+                        {accessToken && !failedImageIds.includes(row.id) ? (
                           <Image
-                            accessibilityLabel="Photo for this question"
+                            accessibilityLabel={
+                              conversation
+                                ? "Photo for this conversation"
+                                : "Photo for this question"
+                            }
                             accessible
                             cachePolicy="memory"
                             contentFit="cover"
                             onError={() =>
                               setFailedImageIds((current) =>
-                                current.includes(item.id)
+                                current.includes(row.id)
                                   ? current
-                                  : [...current, item.id],
+                                  : [...current, row.id],
                               )
                             }
                             source={{
-                              uri: `${API_URL}${item.image_url}`,
+                              uri: `${API_URL}${row.imageUrl}`,
                               headers: {
                                 Authorization: `Bearer ${accessToken}`,
                               },
@@ -619,71 +728,195 @@ export default function HistoryScreen() {
                           style={styles.question}
                           numberOfLines={3}
                         >
-                          {item.question}
+                          {row.title}
                         </Text>
+                        {conversation ? (
+                          <Text
+                            style={styles.conversationMeta}
+                            numberOfLines={1}
+                          >
+                            {conversation.message_count} messages ·{" "}
+                            {new Date(row.date).toLocaleDateString()}
+                          </Text>
+                        ) : null}
                         <View style={styles.entrySummaryActions}>
                           <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={`${expanded ? "Collapse" : "Open"} history item: ${item.question}`}
-                            accessibilityState={{ expanded }}
-                            onPress={() =>
-                              setExpandedId(expanded ? null : item.id)
+                            accessibilityLabel={
+                              conversation
+                                ? `Open conversation: ${row.title}`
+                                : `${expanded ? "Collapse" : "Open"} history item: ${row.title}`
                             }
+                            accessibilityState={
+                              question ? { expanded } : undefined
+                            }
+                            onPress={() => {
+                              if (conversation) {
+                                router.push({
+                                  pathname: "/conversation/[id]",
+                                  params: { id: conversation.id },
+                                });
+                              } else if (question) {
+                                setExpandedId(expanded ? null : question.id);
+                              }
+                            }}
                             style={({ pressed }) => [
                               styles.openDetailsButton,
                               pressed && styles.entryContentPressed,
                             ]}
                           >
                             <Text style={styles.expandText}>
-                              {expanded
-                                ? "Close"
-                                : selectionMode
-                                  ? "Open"
-                                  : "Open answer"}
+                              {conversation
+                                ? "Open chat"
+                                : expanded
+                                  ? "Close"
+                                  : selectionMode
+                                    ? "Open"
+                                    : "Open answer"}
                             </Text>
                           </Pressable>
 
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={`${speaking ? "Playing" : "Listen to answer for"}: ${item.question}`}
-                            accessibilityState={{
-                              busy: speaking,
-                              disabled: speakingId !== null,
-                            }}
-                            disabled={speakingId !== null}
-                            onPress={() => void listenToItem(item)}
-                            style={({ pressed }) => [
-                              styles.speakerButton,
-                              pressed && styles.speakerButtonPressed,
-                              speakingId !== null && styles.disabled,
-                            ]}
-                          >
-                            {speaking ? (
-                              <ActivityIndicator
-                                color={colors.white}
-                                size="small"
-                              />
-                            ) : (
-                              <Ionicons
-                                name="volume-high"
-                                size={26}
-                                color={colors.white}
-                              />
-                            )}
-                          </Pressable>
+                          {conversation ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Delete conversation: ${row.title}`}
+                              accessibilityState={{
+                                busy: deletingConversation,
+                              }}
+                              disabled={deletingConversation}
+                              onPress={() =>
+                                setDeleteConversationId((current) =>
+                                  current === conversation.id
+                                    ? null
+                                    : conversation.id,
+                                )
+                              }
+                              style={({ pressed }) => [
+                                styles.conversationDeleteButton,
+                                pressed && styles.conversationDeletePressed,
+                                deletingConversation && styles.disabled,
+                              ]}
+                            >
+                              {deletingConversation ? (
+                                <ActivityIndicator
+                                  color={colors.error}
+                                  size="small"
+                                />
+                              ) : (
+                                <Ionicons
+                                  name="trash-outline"
+                                  size={24}
+                                  color={colors.error}
+                                />
+                              )}
+                            </Pressable>
+                          ) : question ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`${speaking ? "Playing" : "Listen to answer for"}: ${row.title}`}
+                              accessibilityState={{
+                                busy: speaking,
+                                disabled: speakingId !== null,
+                              }}
+                              disabled={speakingId !== null}
+                              onPress={() => void listenToItem(question)}
+                              style={({ pressed }) => [
+                                styles.speakerButton,
+                                pressed && styles.speakerButtonPressed,
+                                speakingId !== null && styles.disabled,
+                              ]}
+                            >
+                              {speaking ? (
+                                <ActivityIndicator
+                                  color={colors.white}
+                                  size="small"
+                                />
+                              ) : (
+                                <Ionicons
+                                  name="volume-high"
+                                  size={26}
+                                  color={colors.white}
+                                />
+                              )}
+                            </Pressable>
+                          ) : null}
                         </View>
                       </View>
                     </View>
 
-                    {expanded ? (
+                    {conversation && confirmingConversationDelete ? (
+                      <View style={styles.entryDetails}>
+                        <View style={styles.deleteConfirm}>
+                          <View style={styles.deleteCopy}>
+                            <Text style={styles.deleteTitle}>
+                              Delete this conversation?
+                            </Text>
+                            <Text style={styles.deleteHint}>
+                              The messages will be removed. The photo will stay.
+                            </Text>
+                          </View>
+                          <View style={styles.deleteActions}>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="Cancel deleting conversation"
+                              disabled={deletingConversation}
+                              onPress={() => setDeleteConversationId(null)}
+                              style={({ pressed }) => [
+                                styles.cancelDeleteButton,
+                                pressed && styles.cancelDeletePressed,
+                                deletingConversation && styles.disabled,
+                              ]}
+                            >
+                              <Text style={styles.cancelDeleteText}>
+                                Cancel
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="Confirm delete conversation"
+                              accessibilityState={{
+                                busy: deletingConversation,
+                              }}
+                              disabled={deletingConversation}
+                              onPress={() =>
+                                void deleteConversationItem(conversation)
+                              }
+                              style={({ pressed }) => [
+                                styles.confirmDeleteButton,
+                                pressed && styles.confirmDeletePressed,
+                                deletingConversation && styles.disabled,
+                              ]}
+                            >
+                              {deletingConversation ? (
+                                <ActivityIndicator
+                                  color={colors.white}
+                                  size="small"
+                                />
+                              ) : (
+                                <Ionicons
+                                  name="trash-outline"
+                                  size={18}
+                                  color={colors.white}
+                                />
+                              )}
+                              <Text style={styles.confirmDeleteText}>
+                                {deletingConversation ? "Deleting…" : "Delete"}
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {question && expanded ? (
                       <View style={styles.entryDetails}>
                         <View style={styles.detailDivider} />
                         <Text style={styles.detailLabel}>Question</Text>
                         <Text style={styles.questionDetail}>
-                          {item.question}
+                          {question.question}
                         </Text>
                         <Text style={styles.detailLabel}>Answer</Text>
-                        <Text style={styles.answer}>{item.answer}</Text>
+                        <Text style={styles.answer}>{question.answer}</Text>
 
                         {confirmingDelete ? (
                           <View style={styles.deleteConfirm}>
@@ -716,7 +949,7 @@ export default function HistoryScreen() {
                                 accessibilityLabel="Confirm delete history item"
                                 accessibilityState={{ busy: deleting }}
                                 disabled={deleting}
-                                onPress={() => void deleteItem(item)}
+                                onPress={() => void deleteItem(question)}
                                 style={({ pressed }) => [
                                   styles.confirmDeleteButton,
                                   pressed && styles.confirmDeletePressed,
@@ -745,7 +978,7 @@ export default function HistoryScreen() {
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel="Delete this history item"
-                            onPress={() => setDeletePromptId(item.id)}
+                            onPress={() => setDeletePromptId(question.id)}
                             style={({ pressed }) => [
                               styles.deleteButton,
                               pressed && styles.deleteButtonPressed,
@@ -817,6 +1050,18 @@ const styles = StyleSheet.create({
   historyTools: {
     gap: spacing.md,
     marginBottom: spacing.xl,
+  },
+  conversationMeta: { color: colors.muted, fontSize: 14, lineHeight: 19 },
+  conversationDeleteButton: {
+    width: 52,
+    height: 52,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: radius.md,
+    backgroundColor: colors.errorSoft,
+  },
+  conversationDeletePressed: {
+    opacity: 0.82,
   },
   playbackBar: {
     gap: spacing.md,

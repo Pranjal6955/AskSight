@@ -1,13 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import {
-  AudioModule,
-  RecordingPresets,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
 import * as ImagePicker from "expo-image-picker";
-import { useFocusEffect } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
@@ -30,6 +23,7 @@ import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useSpeech } from "@/lib/useSpeech";
+import { useVoiceQuestion } from "@/lib/useVoiceQuestion";
 import { cardShadow, colors, radius, spacing, tabBarSpace } from "@/theme";
 
 function getImageType(asset: ImagePicker.ImagePickerAsset) {
@@ -48,26 +42,27 @@ const QUICK_MODES: { value: api.AskMode; label: string }[] = [
 export default function HomeScreen() {
   const { withAuth } = useAuth();
   const insets = useSafeAreaInsets();
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder);
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [imageId, setImageId] = useState<string | null>(null);
   const [question, setQuestion] = useState("");
   const [mode, setMode] = useState<api.AskMode>("custom");
   const [answer, setAnswer] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
-  const [thread, setThread] = useState<
-    { id: string; role: "user" | "assistant"; content: string }[]
-  >([]);
-  const [busy, setBusy] = useState<"upload" | "transcribe" | "ask" | null>(
-    null,
-  );
+  const [lastAsk, setLastAsk] = useState<{
+    mode: api.AskMode;
+    question: string | undefined;
+  } | null>(null);
+  const [requestBusy, setRequestBusy] = useState<"upload" | "ask" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
-  const [recordingTarget, setRecordingTarget] = useState(false);
   const needsInput = mode === "custom" || mode === "find_object";
   const speech = useSpeech(withAuth);
+  const voice = useVoiceQuestion(withAuth, reportError);
   const { cancel: cancelSpeech } = speech;
+  const busy = requestBusy ?? (voice.busy ? "transcribe" : null);
+  const isRecording = voice.recording;
+  const recordingTarget = voice.targeting;
 
   useFocusEffect(
     useCallback(() => {
@@ -90,9 +85,10 @@ export default function HomeScreen() {
     setQuestion("");
     setAnswer(null);
     setConversationId(null);
-    setThread([]);
+    setLastAsk(null);
+    setRetrying(false);
     setError(null);
-    setBusy("upload");
+    setRequestBusy("upload");
 
     const extension = asset.fileName?.split(".").pop()?.toLowerCase();
     const name = asset.fileName ?? `asksight-photo.${extension || "jpg"}`;
@@ -111,7 +107,7 @@ export default function HomeScreen() {
         cause instanceof Error ? cause.message : "Photo upload failed.",
       );
     } finally {
-      setBusy(null);
+      setRequestBusy(null);
     }
   }
 
@@ -168,7 +164,8 @@ export default function HomeScreen() {
     setQuestion("");
     setAnswer(null);
     setConversationId(null);
-    setThread([]);
+    setLastAsk(null);
+    setRetrying(false);
     setError(null);
     setConfirmRemovePhoto(false);
   }
@@ -178,106 +175,56 @@ export default function HomeScreen() {
     setMode(next);
     setAnswer(null);
     setConversationId(null);
-    setThread([]);
+    setLastAsk(null);
+    setRetrying(false);
     setError(null);
     if (next !== "custom") setQuestion("");
   }
 
   async function recordQuestion(target = false) {
-    if (recorderState.isRecording) {
-      const targetMode = recordingTarget;
-      setBusy("transcribe");
-      setError(null);
-      try {
-        await recorder.stop();
-        const uri = recorder.uri;
-        if (!uri) throw new Error("No recording was saved. Please try again.");
-        const extension = uri.split(".").pop()?.split("?")[0] ?? "m4a";
-        const type = extension === "webm" ? "audio/webm" : "audio/mp4";
-        const result = await withAuth((token) =>
-          api.transcribeAudio(token, {
-            uri,
-            name: `${targetMode ? "target" : "question"}.${extension}`,
-            type,
-          }),
-        );
-        setQuestion(result.transcript);
-        setMode(targetMode ? "find_object" : "custom");
-      } catch (cause) {
-        await reportError(
-          cause instanceof Error ? cause.message : "Could not hear that.",
-        );
-      } finally {
-        setBusy(null);
-        setRecordingTarget(false);
-        try {
-          await setAudioModeAsync({ allowsRecording: false });
-        } catch {
-          // Audio mode cleanup should not hide a transcription result.
-        }
-      }
-      return;
-    }
-
     if (!imageId) {
       await reportError("Choose a photo first.");
       return;
     }
     setError(null);
-    try {
-      const permission = await AudioModule.requestRecordingPermissionsAsync();
-      if (!permission.granted) {
-        await reportError("Allow microphone access to speak your question.");
-        return;
-      }
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        allowsRecording: true,
-      });
-      await recorder.prepareToRecordAsync();
-      setRecordingTarget(target);
-      recorder.record();
-    } catch (cause) {
-      setRecordingTarget(false);
-      await reportError(
-        cause instanceof Error ? cause.message : "Could not start recording.",
-      );
-    }
+    const transcript = await voice.toggle(target);
+    if (!transcript) return;
+    setQuestion(transcript);
+    setMode(target ? "find_object" : "custom");
   }
 
-  async function askQuestion() {
-    const trimmed = question.trim();
+  async function askQuestion(request?: {
+    mode: api.AskMode;
+    question: string | undefined;
+  }) {
+    const activeMode = request?.mode ?? mode;
+    const trimmed = (request?.question ?? question).trim();
+    const needsText = activeMode === "custom" || activeMode === "find_object";
 
-    if (
-      !imageId ||
-      !photo ||
-      busy ||
-      recorderState.isRecording ||
-      (needsInput && !trimmed)
-    )
+    if (!imageId || !photo || busy || isRecording || (needsText && !trimmed))
       return;
-    setBusy("ask");
+    setRequestBusy("ask");
     setError(null);
     setAnswer(null);
+    speech.stop();
     try {
       const result = await withAuth((token) =>
         api.ask(token, {
           image_id: imageId,
-          mode,
-          question: needsInput ? trimmed : undefined,
+          mode: activeMode,
+          question: needsText ? trimmed : undefined,
           conversation_id: conversationId,
         }),
       );
+      setLastAsk({
+        mode: activeMode,
+        question: needsText ? trimmed : undefined,
+      });
       if (result.conversation_id) {
         setConversationId(result.conversation_id);
       }
-      const userText = needsInput ? trimmed : mode;
-      setThread((prev) => [
-        ...prev,
-        { id: `${result.entry_id}-u`, role: "user", content: userText },
-        { id: `${result.entry_id}-a`, role: "assistant", content: result.answer },
-      ]);
-      if (needsInput) setQuestion("");
+      if (needsText) setQuestion("");
+      setRetrying(false);
       setAnswer(result.answer);
       await speech.play(result.answer);
     } catch (cause) {
@@ -291,8 +238,16 @@ export default function HomeScreen() {
               : "Could not get an answer.";
       await reportError(message);
     } finally {
-      setBusy(null);
+      setRequestBusy(null);
     }
+  }
+
+  function retryAnswer() {
+    if (!lastAsk || busy || isRecording) return;
+    setRetrying(true);
+    setQuestion(lastAsk.question ?? "");
+    setMode(lastAsk.mode);
+    setError(null);
   }
 
   async function reportError(message: string) {
@@ -313,7 +268,7 @@ export default function HomeScreen() {
     }
   }
 
-  const isRecording = recorderState.isRecording;
+  const composerVisible = !answer || retrying;
   const canAsk =
     Boolean(imageId) &&
     busy === null &&
@@ -496,58 +451,6 @@ export default function HomeScreen() {
                   </View>
                 ) : null}
 
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    recordingTarget
-                      ? "Stop recording object name"
-                      : isRecording
-                        ? "Stop recording"
-                        : "Ask by voice"
-                  }
-                  accessibilityHint={
-                    isRecording
-                      ? "Tap to finish your spoken question"
-                      : "Tap, then speak your question"
-                  }
-                  accessibilityState={{
-                    busy: busy === "transcribe",
-                    disabled: voiceDisabled,
-                  }}
-                  disabled={voiceDisabled}
-                  onPress={() => recordQuestion()}
-                  style={({ pressed }) => [
-                    styles.voiceButton,
-                    isRecording && styles.voiceButtonRecording,
-                    pressed && styles.voiceButtonPressed,
-                    voiceDisabled && styles.disabled,
-                  ]}
-                >
-                  {busy === "transcribe" ? (
-                    <ActivityIndicator color={colors.white} size="large" />
-                  ) : (
-                    <Ionicons
-                      name={isRecording ? "stop-circle" : "mic"}
-                      size={38}
-                      color={colors.white}
-                    />
-                  )}
-                  <View style={styles.voiceButtonCopy}>
-                    <Text style={[styles.voiceButtonTitle]}>
-                      {busy === "transcribe"
-                        ? "Transcribing…"
-                        : isRecording
-                          ? "Stop recording"
-                          : "Ask by voice"}
-                    </Text>
-                    <Text style={[styles.voiceButtonHint]}>
-                      {isRecording
-                        ? "Tap when you finish speaking"
-                        : "Tap and speak your question"}
-                    </Text>
-                  </View>
-                </Pressable>
-
                 <ScrollView
                   horizontal
                   accessibilityLabel="Quick actions"
@@ -588,155 +491,10 @@ export default function HomeScreen() {
                   })}
                 </ScrollView>
 
-                {needsInput ? (
-                  <View
-                    style={[
-                      styles.inputRow,
-                      mode === "find_object" && styles.inputRowCompact,
-                    ]}
-                  >
-                    <TextInput
-                      accessibilityLabel={
-                        mode === "find_object"
-                          ? "Object to find"
-                          : "Your question"
-                      }
-                      value={question}
-                      onChangeText={setQuestion}
-                      placeholder={
-                        mode === "find_object"
-                          ? "What should I look for?"
-                          : "Or type a question…"
-                      }
-                      placeholderTextColor={colors.muted}
-                      multiline
-                      maxLength={500}
-                      editable={
-                        busy === null && !isRecording && !confirmRemovePhoto
-                      }
-                      style={[
-                        styles.input,
-                        mode === "find_object" && styles.inputCompact,
-                      ]}
-                    />
-                  </View>
-                ) : null}
-
-                {mode === "find_object" ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      recordingTarget
-                        ? "Stop recording object name"
-                        : "Say the object name"
-                    }
-                    accessibilityHint={
-                      recordingTarget
-                        ? "Tap when you finish speaking"
-                        : "Tap, then say what to look for"
-                    }
-                    accessibilityState={{
-                      busy: busy === "transcribe" && recordingTarget,
-                      disabled: targetDisabled,
-                    }}
-                    disabled={targetDisabled}
-                    onPress={() => recordQuestion(true)}
-                    style={({ pressed }) => [
-                      styles.voiceTargetButton,
-                      pressed && styles.pressed,
-                      targetDisabled && styles.disabled,
-                    ]}
-                  >
-                    {busy === "transcribe" && recordingTarget ? (
-                      <ActivityIndicator color={colors.primary} size="small" />
-                    ) : (
-                      <Ionicons
-                        name={recordingTarget ? "stop-circle" : "mic"}
-                        size={24}
-                        color={colors.primary}
-                      />
-                    )}
-                    <Text style={[styles.voiceTargetText]}>
-                      {recordingTarget
-                        ? "Stop recording object name"
-                        : "Say the object name"}
-                    </Text>
-                  </Pressable>
-                ) : null}
-
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Ask AskSight"
-                  accessibilityHint="Get an answer spoken aloud"
-                  accessibilityState={{
-                    busy: busy === "ask",
-                    disabled: !canAsk,
-                  }}
-                  disabled={!canAsk}
-                  onPress={askQuestion}
-                  style={({ pressed }) => [
-                    styles.askButton,
-                    pressed && styles.askButtonPressed,
-                    !canAsk && styles.disabled,
-                  ]}
-                >
-                  {busy === "ask" ? (
-                    <ActivityIndicator color={colors.white} />
-                  ) : (
-                    <Text style={[styles.askText]}>Get answer</Text>
-                  )}
-                </Pressable>
-
                 {error ? (
                   <Text accessibilityRole="alert" style={styles.error}>
                     {error}
                   </Text>
-                ) : null}
-
-                {thread.length > 0 ? (
-                  <View style={{ gap: 8, marginBottom: 10 }}>
-                    {thread.map((msg) => (
-                      <View
-                        key={msg.id}
-                        style={{
-                          padding: 16,
-                          borderRadius: 16,
-                          backgroundColor:
-                            msg.role === "user"
-                              ? colors.accentSoft
-                              : colors.surface,
-                          borderWidth: 1,
-                          borderColor: colors.border,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 14,
-                            fontWeight: "800",
-                            color:
-                              msg.role === "user"
-                                ? colors.primary
-                                : colors.muted,
-                            textTransform: "uppercase",
-                            letterSpacing: 0.5,
-                            marginBottom: 6,
-                          }}
-                        >
-                          {msg.role === "user" ? "You" : "AskSight"}
-                        </Text>
-                        <Text
-                          style={{
-                            fontSize: 18,
-                            lineHeight: 26,
-                            fontWeight: "500",
-                            color: colors.ink,
-                          }}
-                        >
-                          {msg.content}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
                 ) : null}
 
                 {answer ? (
@@ -815,6 +573,215 @@ export default function HomeScreen() {
                       ) : null}
                     </View>
                   </View>
+                ) : null}
+
+                {answer && lastAsk ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry the question"
+                    accessibilityHint="Ask the same question again about this photo"
+                    accessibilityState={{
+                      busy: requestBusy === "ask",
+                      disabled: busy !== null || isRecording,
+                    }}
+                    disabled={busy !== null || isRecording}
+                    onPress={() => void retryAnswer()}
+                    style={({ pressed }) => [
+                      styles.linkButton,
+                      pressed && styles.linkButtonPressed,
+                      (busy !== null || isRecording) && styles.disabled,
+                    ]}
+                  >
+                    <Ionicons
+                      name="refresh-outline"
+                      size={24}
+                      color={colors.primary}
+                    />
+                    <Text style={styles.linkButtonText}>Try again</Text>
+                  </Pressable>
+                ) : null}
+
+                {answer && conversationId ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Ask a follow-up about this photo"
+                    accessibilityHint="Open the conversation to ask more questions"
+                    onPress={() =>
+                      router.push({
+                        pathname: "/conversation/[id]",
+                        params: { id: conversationId },
+                      })
+                    }
+                    style={({ pressed }) => [
+                      styles.linkButton,
+                      pressed && styles.linkButtonPressed,
+                    ]}
+                  >
+                    <Ionicons
+                      name="chatbubbles-outline"
+                      size={24}
+                      color={colors.primary}
+                    />
+                    <Text style={styles.linkButtonText}>Ask a follow-up</Text>
+                  </Pressable>
+                ) : null}
+
+                {composerVisible ? (
+                  <>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        recordingTarget
+                          ? "Stop recording object name"
+                          : isRecording
+                            ? "Stop recording"
+                            : "Ask by voice"
+                      }
+                      accessibilityHint={
+                        isRecording
+                          ? "Tap to finish your spoken question"
+                          : "Tap, then speak your question"
+                      }
+                      accessibilityState={{
+                        busy: busy === "transcribe",
+                        disabled: voiceDisabled,
+                      }}
+                      disabled={voiceDisabled}
+                      onPress={() => recordQuestion()}
+                      style={({ pressed }) => [
+                        styles.voiceButton,
+                        isRecording && styles.voiceButtonRecording,
+                        pressed && styles.voiceButtonPressed,
+                        voiceDisabled && styles.disabled,
+                      ]}
+                    >
+                      {busy === "transcribe" ? (
+                        <ActivityIndicator color={colors.white} size="large" />
+                      ) : (
+                        <Ionicons
+                          name={isRecording ? "stop-circle" : "mic"}
+                          size={38}
+                          color={colors.white}
+                        />
+                      )}
+                      <View style={styles.voiceButtonCopy}>
+                        <Text style={[styles.voiceButtonTitle]}>
+                          {busy === "transcribe"
+                            ? "Transcribing…"
+                            : isRecording
+                              ? "Stop recording"
+                              : "Ask by voice"}
+                        </Text>
+                        <Text style={[styles.voiceButtonHint]}>
+                          {isRecording
+                            ? "Tap when you finish speaking"
+                            : "Tap and speak your question"}
+                        </Text>
+                      </View>
+                    </Pressable>
+
+                    {needsInput ? (
+                      <View
+                        style={[
+                          styles.inputRow,
+                          mode === "find_object" && styles.inputRowCompact,
+                        ]}
+                      >
+                        <TextInput
+                          accessibilityLabel={
+                            mode === "find_object"
+                              ? "Object to find"
+                              : "Your question"
+                          }
+                          value={question}
+                          onChangeText={setQuestion}
+                          placeholder={
+                            mode === "find_object"
+                              ? "What should I look for?"
+                              : "Or type a question…"
+                          }
+                          placeholderTextColor={colors.muted}
+                          multiline
+                          maxLength={500}
+                          editable={
+                            busy === null && !isRecording && !confirmRemovePhoto
+                          }
+                          style={[
+                            styles.input,
+                            mode === "find_object" && styles.inputCompact,
+                          ]}
+                        />
+                      </View>
+                    ) : null}
+
+                    {mode === "find_object" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          recordingTarget
+                            ? "Stop recording object name"
+                            : "Say the object name"
+                        }
+                        accessibilityHint={
+                          recordingTarget
+                            ? "Tap when you finish speaking"
+                            : "Tap, then say what to look for"
+                        }
+                        accessibilityState={{
+                          busy: busy === "transcribe" && recordingTarget,
+                          disabled: targetDisabled,
+                        }}
+                        disabled={targetDisabled}
+                        onPress={() => recordQuestion(true)}
+                        style={({ pressed }) => [
+                          styles.voiceTargetButton,
+                          pressed && styles.pressed,
+                          targetDisabled && styles.disabled,
+                        ]}
+                      >
+                        {busy === "transcribe" && recordingTarget ? (
+                          <ActivityIndicator
+                            color={colors.primary}
+                            size="small"
+                          />
+                        ) : (
+                          <Ionicons
+                            name={recordingTarget ? "stop-circle" : "mic"}
+                            size={24}
+                            color={colors.primary}
+                          />
+                        )}
+                        <Text style={[styles.voiceTargetText]}>
+                          {recordingTarget
+                            ? "Stop recording object name"
+                            : "Say the object name"}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Ask AskSight"
+                      accessibilityHint="Get an answer spoken aloud"
+                      accessibilityState={{
+                        busy: busy === "ask",
+                        disabled: !canAsk,
+                      }}
+                      disabled={!canAsk}
+                      onPress={() => void askQuestion()}
+                      style={({ pressed }) => [
+                        styles.askButton,
+                        pressed && styles.askButtonPressed,
+                        !canAsk && styles.disabled,
+                      ]}
+                    >
+                      {busy === "ask" ? (
+                        <ActivityIndicator color={colors.white} />
+                      ) : (
+                        <Text style={[styles.askText]}>Get answer</Text>
+                      )}
+                    </Pressable>
+                  </>
                 ) : null}
               </View>
             )}

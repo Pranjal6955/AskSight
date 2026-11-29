@@ -55,8 +55,13 @@ class AskApiTestCase(unittest.TestCase):
         self.db = patch_db(self)
         patch_storage(self)
         self.service = FakeService()
+
+        async def echo(answer, question=None):
+            return answer
+
         for patcher in (
             patch.object(ask_module, "get_inference_service", return_value=self.service),
+            patch.object(ask_module, "rewrite_answer", new=echo),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -106,6 +111,74 @@ class TestAsk(AskApiTestCase):
         image, question = self.service.calls[0]
         self.assertIsInstance(image, PILImage.Image)
         self.assertEqual(question, "Is the light on?")
+
+    def test_cleans_markdown_from_answer(self):
+        self.service.result = "**A red car.**"
+        res = self.ask(self.upload())
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["answer"], "A red car.")
+
+    def test_rewritten_answer_is_used(self):
+        async def fake_rewrite(answer, question):
+            self.assertEqual(question, "What is this?")
+            return "A red car is parked on the right."
+
+        with patch.object(ask_module, "rewrite_answer", new=fake_rewrite):
+            res = self.ask(self.upload(), question="What is this?")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["answer"], "A red car is parked on the right.")
+        self.assertEqual(res.json()["model_version"], "fake-1.0")
+
+    def test_followup_prompt_keeps_context_without_none(self):
+        headers = self.auth_header()
+        image_id = self.upload(headers)
+        first = self.client.post(
+            "/ask",
+            json={"image_id": image_id, "question": "What is this?", "mode": "custom"},
+            headers=headers,
+        )
+        conversation_id = first.json()["conversation_id"]
+        self.client.post(
+            "/ask",
+            json={
+                "image_id": image_id,
+                "question": "What about the left?",
+                "mode": "custom",
+                "conversation_id": conversation_id,
+            },
+            headers=headers,
+        )
+        prompt = self.service.calls[-1][1]
+        self.assertIn("User: What is this?", prompt)
+        self.assertIn("Current question: What about the left?", prompt)
+        self.assertNotIn("None", prompt)
+
+    def test_followup_stays_out_of_history(self):
+        headers = self.auth_header()
+        image_id = self.upload(headers)
+        first = self.client.post(
+            "/ask",
+            json={"image_id": image_id, "question": "What is this?", "mode": "custom"},
+            headers=headers,
+        ).json()
+        conversation_id = first["conversation_id"]
+
+        followup = self.client.post(
+            "/ask",
+            json={
+                "image_id": image_id,
+                "question": "What about the left?",
+                "mode": "custom",
+                "conversation_id": conversation_id,
+            },
+            headers=headers,
+        )
+        self.assertEqual(followup.status_code, 200)
+
+        items = self.client.get("/history", headers=headers).json()["items"]
+        self.assertEqual([item["id"] for item in items], [first["entry_id"]])
+        detail = self.client.get(f"/conversations/{conversation_id}", headers=headers).json()
+        self.assertEqual(len(detail["messages"]), 4)
 
     def test_persists_the_exchange_to_history(self):
         image_id = self.upload()
