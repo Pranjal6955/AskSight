@@ -387,8 +387,23 @@ timed out. **503** — no API key configured.
 
 Generated speech is returned as bytes, not base64 inside JSON — a base64
 payload would inflate it by a third and force the whole clip through memory.
-Speech is generated at 1.2x pace (the provider default sounds slow for short
-answers) and is not stored on the server; it is discarded after the response.
+Speech is generated at 1.35x pace and 1.2x loudness with the
+`shubh_enhi_companion` Hinglish voice; it is not stored on the server and is
+discarded after the response.
+
+### `GET /tts`
+
+Native audio players cannot send a POST body, so the same stream is available
+with query parameters. The access token still goes in the `Authorization`
+header.
+
+```
+GET /tts?text=The%20sign%20says%20no%20parking.&language=en-IN&voice=shubh_enhi_companion
+```
+
+`text` has the same rules (1–2000 non-blank characters); `language` and `voice`
+are optional. Response and errors match `POST /tts`. Because the text is in the
+URL, clients should use POST unless the player needs progressive streaming.
 
 ---
 

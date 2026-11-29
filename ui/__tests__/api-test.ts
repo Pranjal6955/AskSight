@@ -6,6 +6,7 @@ import {
   login,
   logout,
   signup,
+  speechSourceUri,
   synthesizeSpeech,
 } from "@/lib/api";
 
@@ -102,6 +103,12 @@ describe("API requests", () => {
     expect(fetchMock().mock.calls[0][1].headers).toEqual({
       Authorization: "Bearer access",
     });
+  });
+
+  it("builds a streamable speech URL for native players", () => {
+    expect(speechSourceUri("नमस्ते karte hain")).toBe(
+      `${API_URL}/tts?text=${encodeURIComponent("नमस्ते karte hain")}`,
+    );
   });
 
   it("requests speech with the access token", async () => {

@@ -39,6 +39,7 @@ jest.mock("expo-file-system", () => {
 });
 
 jest.mock("@/lib/api", () => ({
+  speechSourceUri: jest.fn((text: string) => `http://api/tts?text=${text}`),
   synthesizeSpeech: jest.fn(async () => new ArrayBuffer(8)),
 }));
 
@@ -63,9 +64,10 @@ describe("useSpeech", () => {
     await act(async () => {
       await result.current.play("answer");
     });
-    expect(mockPlayer.replace).toHaveBeenCalledWith(
-      expect.stringContaining("asksight-speech"),
-    );
+    expect(mockPlayer.replace).toHaveBeenCalledWith({
+      uri: "http://api/tts?text=answer",
+      headers: { Authorization: "Bearer token" },
+    });
     expect(mockPlayer.play).toHaveBeenCalledTimes(1);
 
     Object.assign(mockStatus, { playing: true, isLoaded: true });

@@ -261,6 +261,10 @@ export function deleteImage(
   });
 }
 
+export function speechSourceUri(text: string): string {
+  return `${API_URL}/tts?text=${encodeURIComponent(text)}`;
+}
+
 export async function synthesizeSpeech(
   accessToken: string,
   text: string,

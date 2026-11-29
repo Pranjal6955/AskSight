@@ -5,7 +5,6 @@ service runs against an httpx.MockTransport, and the real-provider smoke test
 is opt-in behind SARVAM_API_KEY.
 """
 
-import base64
 import os
 import unittest
 from unittest.mock import patch
@@ -56,11 +55,15 @@ class FakeSpeechService:
             raise self.error
         return self.transcript, self.language
 
-    def synthesize(self, text, language, voice):
+    def synthesize_stream(self, text, language, voice):
         self.calls.append(("tts", text, language, voice))
         if self.error:
             raise self.error
-        return self.audio
+        yield self.audio[:4]
+        yield self.audio[4:]
+
+    def synthesize(self, text, language, voice):
+        return b"".join(self.synthesize_stream(text, language, voice))
 
 
 class SpeechApiTestCase(unittest.TestCase):
@@ -93,6 +96,13 @@ class SpeechApiTestCase(unittest.TestCase):
         return self.client.post(
             "/tts",
             json=body if body is not None else {"text": "The sign says no parking."},
+            headers=self.headers if headers is None else headers,
+        )
+
+    def tts_get(self, text="The sign says no parking.", headers=None, **params):
+        return self.client.get(
+            "/tts",
+            params={"text": text, **params},
             headers=self.headers if headers is None else headers,
         )
 
@@ -173,6 +183,21 @@ class TestTts(SpeechApiTestCase):
         self.assertEqual(res.status_code, 422)
         self.assertEqual(self.service.calls, [])
 
+    def test_get_streams_audio_for_native_players(self):
+        res = self.tts_get("नमस्ते", language="hi-IN", voice="shubh_enhi_companion")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers["content-type"], "audio/mpeg")
+        self.assertEqual(res.content, self.service.audio)
+        self.assertEqual(self.service.calls[-1], ("tts", "नमस्ते", "hi-IN", "shubh_enhi_companion"))
+
+    def test_get_requires_authentication(self):
+        self.assertEqual(self.tts_get(headers={}).status_code, 401)
+
+    def test_get_rejects_blank_and_oversized_text(self):
+        self.assertEqual(self.tts_get("   ").status_code, 422)
+        self.assertEqual(self.tts_get("x" * 2001).status_code, 422)
+        self.assertEqual(self.service.calls, [])
+
 
 class TestProviderErrorMapping(SpeechApiTestCase):
     CASES = [
@@ -190,9 +215,12 @@ class TestProviderErrorMapping(SpeechApiTestCase):
                 self.assertEqual(stt.status_code, expected)
                 tts = self.tts()
                 self.assertEqual(tts.status_code, expected)
+                stream = self.tts_get()
+                self.assertEqual(stream.status_code, expected)
                 if detail is not None:
                     self.assertEqual(stt.json()["detail"], detail)
                     self.assertEqual(tts.json()["detail"], detail)
+                    self.assertEqual(stream.json()["detail"], detail)
                 else:
                     self.assertEqual(stt.json()["detail"], RATE_LIMITED)
 
@@ -232,17 +260,19 @@ class TestSarvamService(unittest.TestCase):
         self.assertEqual(seen["key"], "test-key")
         self.assertTrue(seen["model"])
 
-    def test_synthesize_decodes_base64_audio(self):
-        payload = base64.b64encode(b"mp3-bytes").decode()
-
+    def test_synthesize_streams_mp3_with_explicit_voice(self):
         def handler(request: httpx.Request) -> httpx.Response:
             body = request.read()
+            self.assertEqual(str(request.url), "https://api.sarvam.ai/text-to-speech/stream")
             self.assertIn(b'"output_audio_codec":"mp3"', body)
             self.assertIn(b'"language_code":"hi-IN"', body)
-            self.assertIn(b'"pace":1.2', body)
-            return httpx.Response(200, json={"request_id": "r2", "audios": [payload]})
+            self.assertIn(b'"speaker":"shubh_enhi_companion"', body)
+            self.assertIn(b'"pace":1.35', body)
+            self.assertIn(b'"loudness":1.2', body)
+            self.assertIn(b'"enable_preprocessing":true', body)
+            return httpx.Response(200, content=b"mp3-bytes")
 
-        audio = self.make(handler).synthesize("नमस्ते", "hi-IN", None)
+        audio = b"".join(self.make(handler).synthesize_stream("नमस्ते", "hi-IN", None))
         self.assertEqual(audio, b"mp3-bytes")
 
     def test_error_statuses_become_typed_failures(self):
@@ -266,10 +296,17 @@ class TestSarvamService(unittest.TestCase):
         with self.assertRaises(SpeechTimeout):
             self.make(handler).transcribe(WAV, "clip.wav")
 
-    def test_empty_audio_list_is_a_provider_error(self):
-        service = self.make(lambda request: httpx.Response(200, json={"audios": []}))
-        with self.assertRaises(SpeechProviderError):
-            service.synthesize("hi", "en-IN", None)
+    def test_tts_error_statuses_become_typed_failures(self):
+        cases = [
+            (429, SpeechRateLimited),
+            (400, SpeechRejected),
+            (503, SpeechProviderError),
+        ]
+        for status, expected in cases:
+            with self.subTest(status=status):
+                service = self.make(lambda request, s=status: httpx.Response(s, json={}))
+                with self.assertRaises(expected):
+                    b"".join(service.synthesize_stream("hi", "en-IN", None))
 
     def test_non_json_reply_is_a_provider_error(self):
         service = self.make(lambda request: httpx.Response(200, text="<html>maintenance"))

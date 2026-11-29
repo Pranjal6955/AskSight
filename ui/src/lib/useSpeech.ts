@@ -3,7 +3,6 @@ import {
   useAudioPlayer,
   useAudioPlayerStatus,
 } from "expo-audio";
-import { File, Paths } from "expo-file-system";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform } from "react-native";
 
@@ -20,19 +19,9 @@ export function useSpeech(withAuth: WithAuth) {
   const activeRef = useRef(true);
   const tokenRef = useRef(0);
   const lastText = useRef("");
-  const speechFile = useRef<File | null>(null);
   const speechUrl = useRef<string | null>(null);
 
   const disposeSource = useCallback(() => {
-    const file = speechFile.current;
-    speechFile.current = null;
-    if (file?.exists) {
-      try {
-        file.delete();
-      } catch {
-        // Cache files can be evicted by the OS before cleanup.
-      }
-    }
     if (speechUrl.current) {
       URL.revokeObjectURL(speechUrl.current);
       speechUrl.current = null;
@@ -69,36 +58,32 @@ export function useSpeech(withAuth: WithAuth) {
       loadingToken.current = token;
       setLoading(true);
       try {
-        const audio = await withAuth((authToken) =>
-          api.synthesizeSpeech(authToken, text),
-        );
+        await setAudioModeAsync({
+          playsInSilentMode: true,
+          allowsRecording: false,
+        });
         if (!activeRef.current || token !== tokenRef.current) return;
 
-        let source: string;
+        let source: string | { uri: string; headers: Record<string, string> };
         if (Platform.OS === "web") {
+          const audio = await withAuth((authToken) =>
+            api.synthesizeSpeech(authToken, text),
+          );
+          if (!activeRef.current || token !== tokenRef.current) return;
           speechUrl.current = URL.createObjectURL(
             new Blob([audio], { type: "audio/mpeg" }),
           );
           source = speechUrl.current;
         } else {
-          const file = new File(
-            Paths.cache,
-            `asksight-speech-${Date.now()}.mp3`,
-          );
-          file.create();
-          await file.write(audio);
-          speechFile.current = file;
-          source = file.uri;
+          // Native players can stream the response; no full-file download.
+          const authToken = await withAuth(async (value) => value);
+          if (!activeRef.current || token !== tokenRef.current) return;
+          source = {
+            uri: api.speechSourceUri(text),
+            headers: { Authorization: `Bearer ${authToken}` },
+          };
         }
 
-        await setAudioModeAsync({
-          playsInSilentMode: true,
-          allowsRecording: false,
-        });
-        if (!activeRef.current || token !== tokenRef.current) {
-          disposeSource();
-          return;
-        }
         player.replace(source);
         player.play();
       } finally {
@@ -108,7 +93,7 @@ export function useSpeech(withAuth: WithAuth) {
         }
       }
     },
-    [cancel, disposeSource, player, withAuth],
+    [cancel, player, withAuth],
   );
 
   const toggle = useCallback(() => {
