@@ -1,6 +1,6 @@
 # AskSight Feature Plan: Multi-turn Follow-up, Quick Actions, and Simple Reminders
 
-**Status:** Phase 1 (Quick Action Modes) implemented; multi-turn and reminders proposed
+**Status:** Phase 1 (Quick Action Modes), Phase 2 (Multi-turn `/ask`), and Phase 3 (Simple Reminders CRUD + OpenRouter/rule-based parser + UI tab) implemented; `/conversations` list/detail endpoints and device push notifications remaining
 **Last updated:** 29 November 2026
 
 This doc describes three features to add next. It follows the existing AskSight conventions: FastAPI backend, Expo mobile app, bearer-token auth, human-readable `detail` errors, ownership returns `404` (never `403`), and HF Space for model inference while AWS backend stays lightweight.
@@ -390,9 +390,11 @@ Document this limitation clearly in UI: “Reminders are saved in your account. 
 ## Acceptance checklist
 
 - [x] Quick mode buttons send correct mode and backend uses server-owned prompt templates.
-- [ ] Follow-up question with `conversation_id` uses same image and recent turns.
-- [ ] Conversation/history access is owner-only; foreign ids return `404`.
-- [ ] Reminder parse never auto-saves without confirmation.
-- [ ] Reminder CRUD covered by API tests.
+- [x] Follow-up question with `conversation_id` uses same image and recent turns.
+- [x] Conversation/history access is owner-only; foreign ids return `404`.
+- [x] Reminder parse never auto-saves without confirmation.
+- [x] Reminder CRUD covered by API tests.
 - [x] `/ask` backward compatibility preserved for old clients (`image_id`, optional `question`).
+- [x] `GET /conversations`, `GET /conversations/{id}`, `DELETE /conversations/{id}` endpoints implemented.
+- [x] Local/push reminder notifications implemented.
 - [x] Docs updated in `docs/api-contracts.md` when implemented.

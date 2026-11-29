@@ -66,6 +66,33 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
     if guidance is not None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=guidance)
 
+    conversation = None
+    if payload.conversation_id is not None:
+        conversation = await db.conversation.find_first(
+            where={
+                "id": payload.conversation_id,
+                "ownerId": current_user.id,
+                "imageId": record.id,
+            }
+        )
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation not found.",
+            )
+        recent = await db.message.find_many(
+            where={"conversationId": conversation.id},
+            order=[{"createdAt": "desc"}],
+            take=6,
+        )
+        if recent:
+            lines = [
+                f"{'User' if m.role == 'user' else 'Assistant'}: {m.content}"
+                for m in reversed(recent)
+            ]
+            context_block = "\n".join(lines)[-1500:]
+            prompt = f"Previous conversation:\n{context_block}\n\nCurrent question: {prompt}"
+
     try:
         service = await asyncio.to_thread(get_inference_service)
     except RuntimeError as exc:
@@ -101,6 +128,7 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
 
     model_version = service.model_version
     persist_started = time.perf_counter()
+    user_q = history_question(payload.mode, payload.question)
     try:
         entry = await db.historyentry.create(
             data={
@@ -108,8 +136,33 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
                 "imageId": record.id,
                 # Keep fixed modes legible in history despite the required
                 # question column in the database.
-                "question": history_question(payload.mode, payload.question),
+                "question": user_q,
                 "answer": answer,
+                "modelVersion": model_version,
+            }
+        )
+        if conversation is None:
+            conversation = await db.conversation.create(
+                data={
+                    "ownerId": current_user.id,
+                    "imageId": record.id,
+                    "title": user_q[:120],
+                }
+            )
+        await db.message.create(
+            data={
+                "conversationId": conversation.id,
+                "ownerId": current_user.id,
+                "role": "user",
+                "content": user_q,
+            }
+        )
+        await db.message.create(
+            data={
+                "conversationId": conversation.id,
+                "ownerId": current_user.id,
+                "role": "assistant",
+                "content": answer,
                 "modelVersion": model_version,
             }
         )
@@ -147,6 +200,7 @@ async def ask(payload: AskRequest, current_user=Depends(get_current_user)):
 
     return AskResponse(
         entry_id=entry.id,
+        conversation_id=conversation.id if conversation else None,
         answer=answer,
         model_version=model_version,
         created_at=entry.createdAt,
