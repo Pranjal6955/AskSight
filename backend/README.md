@@ -1,20 +1,14 @@
 # AskSight Backend
 
-FastAPI backend for image uploads, visual question answering, authentication,
-history, and speech services.
+FastAPI backend for auth, image upload/storage, visual question answering, history, and speech proxying.
 
 ## Requirements
 
 - Python 3.12+
 - PostgreSQL
-- A configured `DATABASE_URL`
-
-The backend can run without the trained model by using its development mock
-inference service.
+- `DATABASE_URL` and `JWT` configured
 
 ## Local setup
-
-From the repository root:
 
 ```bash
 cd backend
@@ -24,94 +18,93 @@ python -m pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `.env` and set at least:
+Set required env vars in `.env`:
 
 ```env
 DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"
 JWT="a-long-random-secret-at-least-32-characters"
 ```
 
-Generate a suitable JWT secret with:
+Generate a JWT secret:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Do not commit `.env` or put real credentials in documentation.
-
-## Database setup
-
-Generate the Prisma client and apply migrations:
+## Database
 
 ```bash
 prisma generate
 prisma migrate deploy
 ```
 
-For an existing database that already contains the initial `User` table but
-does not have Prisma migration history, baseline the initial migration once,
-then deploy all later migrations. The follow-up migration creates the missing
-`Session` table required by login:
+If an existing DB already has the initial `User` table but no Prisma migration history:
 
 ```bash
 prisma migrate resolve --applied 20261111000000_init
 prisma migrate deploy
 ```
 
-## Run the API
-
-With the virtual environment activated:
+## Run
 
 ```bash
 python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Behind Nginx or another reverse proxy, add `--proxy-headers
---forwarded-allow-ips=<proxy ip>` so the per-IP limits use the real client
-address instead of the proxy's.
+Behind a reverse proxy, add `--proxy-headers --forwarded-allow-ips=<proxy ip>`.
 
-The API is available at <http://localhost:8000>.
+Useful endpoints:
 
-Expo web calls the API from a browser. `CORS_ORIGINS` controls which origins
-are allowed (comma-separated; default `*`, which is fine for local development
-because requests use bearer tokens, not cookies).
+- Swagger: `http://localhost:8000/docs`
+- Liveness: `/health/live`
+- Readiness: `/health/ready`
+- Model status: `/health/model`
+- Metrics: `/metrics` (keep internal)
 
-- Swagger UI: <http://localhost:8000/docs>
-- Liveness: <http://localhost:8000/health/live>
-- Readiness: <http://localhost:8000/health/ready>
-- Model status: <http://localhost:8000/health/model>
-- Prometheus metrics: <http://localhost:8000/metrics> (keep this internal)
+`/health/ready` requires database and inference service to be ready.
 
-`/health/ready` requires both the database and inference service to be
-available.
+## Inference modes
 
-## Model options
+The backend selects inference in this order (`app/core/inference.py`):
 
-By default, the backend uses a development mock and `/ask` returns an answer
-starting with `[mock answer]`.
+1. **HF Space proxy** — `ASKSIGHT_HF_SPACE_URL` set. Backend sends image/question to the Gradio Space. Best for AWS free tier; no local torch/GPU needed.
+2. **Local checkpoint** — `ASKSIGHT_MODEL_CHECKPOINT` set and HF Space URL empty. Loads `asksight_model` locally. Needs model deps and suitable GPU for good latency.
+3. **Dev mock** — neither set. `/ask` returns `[mock answer]`.
 
-To load a trained checkpoint, install the model package in its own environment
-or in the backend environment:
+### Recommended production setup (AWS free tier + HF Space A10)
+
+```env
+ASKSIGHT_HF_SPACE_URL="https://your-space.hf.space"
+ASKSIGHT_MODEL_ID="Qwen/Qwen3-VL-4B-Instruct"
+HF_TOKEN=""                      # optional
+ASKSIGHT_MODEL_CHECKPOINT=""     # leave empty
+ASK_TIMEOUT_SECONDS=90           # increase if Space cold starts
+```
+
+### Local checkpoint setup
 
 ```bash
 cd model
 pip install -e .
 ```
 
-Then set the checkpoint path in `backend/.env`, for example:
-
 ```env
-ASKSIGHT_MODEL_CHECKPOINT=model/checkpoints/qwen3_vl_qlora
+ASKSIGHT_HF_SPACE_URL=""
+ASKSIGHT_MODEL_CHECKPOINT="/absolute/path/to/checkpoints/asksight-v1"
+ASK_TIMEOUT_SECONDS=30
 ```
 
-The directory can hold a full Hugging Face model or a QLoRA adapter plus its
-`adapter_config.json`; the base model is read from that config.
+The checkpoint can be a full model directory or a LoRA adapter directory containing `adapter_config.json`.
 
-Restart the backend after changing environment variables.
+## Speech
+
+Sarvam STT/TTS is proxied through `/stt` and `/tts`. Set `SARVAM_API_KEY` to enable real speech; if empty, speech endpoints return `503`.
+
+## Answer polish
+
+Set `OPENROUTER_API_KEY` to rewrite each answer into grammatical spoken sentences before it is saved and read aloud. With no key, or if the LLM fails, the original answer is kept. Model and endpoint are configurable with `ANSWER_WRITER_MODEL` and `ANSWER_WRITER_BASE_URL`.
 
 ## Tests and checks
-
-From `backend/`:
 
 ```bash
 python -m pytest -q
@@ -119,7 +112,8 @@ ruff check .
 ruff format --check .
 ```
 
-## Related documentation
+## Related docs
 
 - [API contracts](../docs/api-contracts.md)
-- [Deployment guide](../docs/deployment.md)
+- [Feature plan: follow-up, quick actions](../docs/feature-plan-multiturn-quick-actions.md)
+- [Model README](model/README.md)

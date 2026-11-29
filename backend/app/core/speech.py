@@ -5,26 +5,28 @@ None and the routes answer 503 instead of failing obscurely. The httpx
 transport is injectable so tests never touch the network.
 
 Verified against docs.sarvam.ai (Nov 2026):
-  STT  POST https://api.sarvam.ai/speech-to-text   multipart {file, model}
+  STT  POST https://api.sarvam.ai/speech-to-text       multipart {file, model}
        -> 200 {transcript, language_code}
-  TTS  POST https://api.sarvam.ai/text-to-speech   JSON {text, language_code,
-       model, output_audio_codec, pace, speaker?} -> 200 {audios: [base64]}
+  TTS  POST https://api.sarvam.ai/text-to-speech/stream JSON {text, language_code,
+       model, output_audio_codec, pace, speaker?} -> 200 raw audio chunks
 """
 
-import base64
-import binascii
 import os
+from collections.abc import Iterator
 from functools import lru_cache
 
 import httpx
 
 STT_URL = "https://api.sarvam.ai/speech-to-text"
-TTS_URL = "https://api.sarvam.ai/text-to-speech"
+TTS_URL = "https://api.sarvam.ai/text-to-speech/stream"
 REQUEST_TIMEOUT_SECONDS = 30.0
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 DEFAULT_STT_MODEL = "saaras:v4"
 DEFAULT_TTS_MODEL = "bulbul:v4-flash"
-DEFAULT_TTS_PACE = 1.2  # provider default reads too slowly for short answers
+DEFAULT_TTS_SPEAKER = "shubh_enhi_companion"  # calm Hinglish, not the ad-style default
+DEFAULT_TTS_PACE = 1.0
+DEFAULT_TTS_LOUDNESS = 1.0
+DEFAULT_TTS_TEMPERATURE = 0.01  # provider default 0.6 makes voice and pace vary per call
 
 
 class SpeechTimeout(Exception):
@@ -96,25 +98,34 @@ class SarvamSpeechService:
         body = self._json(response)
         return str(body.get("transcript") or ""), body.get("language_code")
 
-    def synthesize(self, text: str, language: str, voice: str | None) -> bytes:
-        """Text to MP3 bytes (the contract returns audio, never base64 JSON)."""
+    def synthesize_stream(self, text: str, language: str, voice: str | None) -> Iterator[bytes]:
+        """Stream MP3 chunks so playback is not held up by a REST round trip."""
         payload: dict = {
             "text": text,
             "language_code": language,
             "model": self.tts_model,
+            "speaker": voice or DEFAULT_TTS_SPEAKER,
             "output_audio_codec": "mp3",
+            "speech_sample_rate": 24000,
             "pace": DEFAULT_TTS_PACE,
+            "loudness": DEFAULT_TTS_LOUDNESS,
+            "temperature": DEFAULT_TTS_TEMPERATURE,
+            "enable_preprocessing": True,
         }
-        if voice:
-            payload["speaker"] = voice
-        body = self._json(self._post(TTS_URL, json=payload))
-        audios = body.get("audios") or []
-        if not audios:
-            raise SpeechProviderError("provider returned no audio")
         try:
-            return base64.b64decode(audios[0])
-        except (binascii.Error, ValueError) as exc:
-            raise SpeechProviderError("provider returned undecodable audio") from exc
+            with self._client.stream("POST", TTS_URL, json=payload) as response:
+                self._check(response)
+                for chunk in response.iter_bytes(chunk_size=8192):
+                    if chunk:
+                        yield chunk
+        except httpx.TimeoutException as exc:
+            raise SpeechTimeout() from exc
+        except httpx.HTTPError as exc:
+            raise SpeechProviderError() from exc
+
+    def synthesize(self, text: str, language: str, voice: str | None) -> bytes:
+        """Buffered audio for callers that do not need streaming."""
+        return b"".join(self.synthesize_stream(text, language, voice))
 
     def _post(self, url: str, **kwargs) -> httpx.Response:
         try:
@@ -123,13 +134,17 @@ class SarvamSpeechService:
             raise SpeechTimeout() from exc
         except httpx.HTTPError as exc:
             raise SpeechProviderError() from exc
+        self._check(response)
+        return response
+
+    @staticmethod
+    def _check(response: httpx.Response) -> None:
         if response.status_code == 429:
             raise SpeechRateLimited()
         if 400 <= response.status_code < 500:
             raise SpeechRejected()
         if response.status_code >= 500:
             raise SpeechProviderError()
-        return response
 
     @staticmethod
     def _json(response: httpx.Response) -> dict:

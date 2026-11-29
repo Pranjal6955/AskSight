@@ -1,80 +1,83 @@
 # AskSight
 
-An accessibility assistant that lets visually impaired users point a camera at anything, ask a question by voice, and hear a spoken answer describing what's in front of them.
+Accessibility assistant for blind and low-vision users: point a camera at something, ask a question by voice or text, and hear a spoken answer.
 
-Built on a LLaVA-style multimodal architecture (CLIP vision encoder + projection layer + LLM), trained and evaluated on the VQA v2 dataset.
-
-## What It Does
-
-Point your camera at a menu, a label, a sign, or anything else — ask a question out loud like *"What does this say?"* or *"Is the light on?"* — and AskSight looks, understands, and speaks back an answer.
-
-## Features
-
-- 📷 Image capture via camera or upload
-- 🎙️ Voice input (speech-to-text) with text input as backup
-- 🧠 Multimodal Q&A pipeline (CLIP + projection layer + LLaVA-style LLM)
-- 🔊 Spoken answers (text-to-speech), with on-screen text for screen readers
-- ❓ Clarification fallback when the model is unsure, instead of guessing
-- 🕘 Session history of past questions and answers
-
-## Tech Stack
+## Current stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | React + Tailwind CSS + Axios |
-| Voice I/O | Web Speech API (SpeechRecognition + SpeechSynthesis) |
-| Backend | FastAPI (Python) |
-| AI/ML | PyTorch + Hugging Face Transformers + CLIP + bitsandbytes |
-| Database | PostgreSQL |
+| Mobile app | Expo / React Native (`ui/`) |
+| Backend API | FastAPI + Prisma + PostgreSQL (`backend/`) |
+| Model | `Qwen/Qwen3-VL-4B-Instruct` with optional QLoRA adapter |
+| Model serving | Hugging Face Gradio Space on GPU (A10) |
+| Speech | Sarvam STT/TTS via backend proxy |
+| Storage | Local files in dev, S3-compatible in production |
 
-## Training
+## How it works
 
-The model lives in `backend/model/` and is trained in two ways — same code, different scale:
+1. User captures/uploads an image and asks a question (voice or text).
+2. Mobile app calls the FastAPI backend with a bearer token.
+3. Backend stores/reads the image, runs image-quality checks, and calls the inference service.
+4. Inference is either a **HF Space proxy** (`ASKSIGHT_HF_SPACE_URL`) or a **local checkpoint** (`ASKSIGHT_MODEL_CHECKPOINT`); otherwise a dev mock.
+5. Answer is cleaned for TTS, saved to history, and returned to the app for display and speech playback.
 
-- **Smoke run (any laptop, CPU, ~10 min)** — verifies dataset → training → checkpoint end to end:
-  `python -m asksight_model.train --config configs/default.yaml --device cpu --limit 100 --version v0.1-smoke`
-- **Full run (Colab or Kaggle GPU)** — the notebook defaults to 20,000 VQA questions; 50,000 is configurable. Add optional image/question/answer examples for photo descriptions using its custom examples cell. Runtime depends on the available GPU, and free notebook sessions can end before larger runs finish.
+## Repository layout
 
-Expected outputs for both, plus serving instructions, are documented in [`backend/model/README.md`](backend/model/README.md#training-runs). Point the backend at a checkpoint with `ASKSIGHT_MODEL_CHECKPOINT=<dir>`.
-
-## How It Works
-
-1. User captures/uploads an image and asks a question by voice.
-2. Browser speech-to-text transcribes the question.
-3. Frontend sends the image + question to the FastAPI `/ask` endpoint.
-4. CLIP encodes the image → projection layer maps it into the LLM's embedding space → LLM generates a natural-language answer.
-5. The answer is logged, returned as JSON, and spoken back to the user via text-to-speech.
-
-## Project Structure
-
-```
+```text
 AskSight/
-├── backend/          # FastAPI app, Prisma schema, tests
-│   └── model/        # Training code and inference service
+├── backend/          # FastAPI app, Prisma schema, tests, model package
+│   └── model/        # Qwen3-VL engine, QLoRA notebook, model tests
 ├── ui/               # Expo mobile app
-├── web/              # Standalone React admin website
-├── docs/             # API contract and deployment guide
+├── docs/             # API contracts and feature plans
+└── README.md
 ```
 
-## Standalone web app
+## Quick start
 
-The browser app is a separate Vite + React project in `web/`; it does not run inside the Expo mobile client.
+### Backend
 
 ```bash
-cd web
-npm install
+cd backend
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install -r requirements.txt
 cp .env.example .env
-npm run dev
+# set DATABASE_URL and JWT in .env
+prisma generate
+prisma migrate deploy
+python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Set `VITE_API_URL` in `web/.env` to the FastAPI server for accounts and speech. Image Q&A uses the AskSight Hugging Face Space configured by `VITE_HF_SPACE_URL`. The site includes sign-in/sign-up, speech-to-text recording, and text-to-speech playback.
+### Mobile app
 
-## Status
+```bash
+cd ui
+npm install
+cp .env.example .env
+npx expo start --clear
+```
 
-Student/portfolio project — MVP scope covers single-turn image + question → spoken answer, with multi-turn follow-up as a stretch goal.
+Set `EXPO_PUBLIC_API_URL` to your backend URL. For a phone on the same Wi-Fi, run backend with `--host 0.0.0.0`.
 
-## Evaluation
+## Model deployment (current)
 
-- **Accuracy:** Standard VQA accuracy metric on held-out VQA v2 test data
-- **Usability:** Qualitative sessions with visually impaired sample users
-- **Latency:** Target < 3s model inference, < 5s full voice round-trip
+- **Train/fine-tune:** `backend/model/notebooks/finetune_qwen3_vl_qlora.ipynb` on Kaggle/Colab GPU (T4+). Produces a LoRA adapter checkpoint.
+- **Serve:** upload checkpoint to the Hugging Face Space (A10) and load base model + adapter there.
+- **AWS backend:** keep lightweight; set `ASKSIGHT_HF_SPACE_URL` to the Space URL. Do not run the model on AWS free tier.
+
+See [`backend/model/README.md`](backend/model/README.md) for notebook details and [`backend/README.md`](backend/README.md) for backend env vars.
+
+## Planned features
+
+Planned next features are documented in [`docs/feature-plan-multiturn-quick-actions.md`](docs/feature-plan-multiturn-quick-actions.md):
+
+- Multi-turn follow-up on the same image
+- Quick action modes (Describe, Read text, Find object, Read label)
+
+## Documentation
+
+- [Backend README](backend/README.md)
+- [Model README](backend/model/README.md)
+- [Mobile app README](ui/README.md)
+- [API contracts](docs/api-contracts.md)
+- [Feature plan](docs/feature-plan-multiturn-quick-actions.md)

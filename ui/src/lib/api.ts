@@ -138,8 +138,19 @@ export type UploadedImage = {
   created_at: string;
 };
 
+export type AskMode =
+  "describe" | "read_text" | "find_object" | "read_label" | "custom";
+
+export type AskInput = {
+  image_id: string;
+  mode?: AskMode;
+  question?: string;
+  conversation_id?: string | null;
+};
+
 export type AskResult = {
   entry_id: string;
+  conversation_id?: string | null;
   answer: string;
   model_version: string;
   created_at: string;
@@ -159,6 +170,39 @@ export type HistoryPage = {
   items: HistoryItem[];
   next_cursor: string | null;
   has_more: boolean;
+};
+
+export type ConversationSummary = {
+  id: string;
+  image_id: string;
+  image_url: string;
+  title: string | null;
+  last_message_at: string;
+  message_count: number;
+};
+
+export type ConversationPage = {
+  items: ConversationSummary[];
+  next_cursor: string | null;
+  has_more: boolean;
+};
+
+export type ConversationMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  model_version: string | null;
+  created_at: string;
+};
+
+export type ConversationDetail = {
+  id: string;
+  image_id: string;
+  image_url: string;
+  title: string | null;
+  created_at: string;
+  updated_at: string;
+  messages: ConversationMessage[];
 };
 
 async function formFile(
@@ -234,10 +278,7 @@ export async function uploadImage(
   });
 }
 
-export function ask(
-  accessToken: string,
-  input: { image_id: string; question: string },
-): Promise<AskResult> {
+export function ask(accessToken: string, input: AskInput): Promise<AskResult> {
   return request<AskResult>("/ask", {
     method: "POST",
     body: JSON.stringify(input),
@@ -253,6 +294,10 @@ export function deleteImage(
     method: "DELETE",
     headers: authHeaders(accessToken),
   });
+}
+
+export function speechSourceUri(text: string): string {
+  return `${API_URL}/tts?text=${encodeURIComponent(text)}`;
 }
 
 export async function synthesizeSpeech(
@@ -318,6 +363,37 @@ export function deleteHistoryItem(
   entryId: string,
 ): Promise<void> {
   return request(`/history/${encodeURIComponent(entryId)}`, {
+    method: "DELETE",
+    headers: authHeaders(accessToken),
+  });
+}
+
+export function conversations(
+  accessToken: string,
+  limit = 20,
+  cursor?: string | null,
+): Promise<ConversationPage> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (cursor) params.set("cursor", cursor);
+  return request(`/conversations?${params.toString()}`, {
+    headers: authHeaders(accessToken),
+  });
+}
+
+export function conversation(
+  accessToken: string,
+  conversationId: string,
+): Promise<ConversationDetail> {
+  return request(`/conversations/${encodeURIComponent(conversationId)}`, {
+    headers: authHeaders(accessToken),
+  });
+}
+
+export function deleteConversation(
+  accessToken: string,
+  conversationId: string,
+): Promise<void> {
+  return request(`/conversations/${encodeURIComponent(conversationId)}`, {
     method: "DELETE",
     headers: authHeaders(accessToken),
   });

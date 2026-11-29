@@ -129,11 +129,48 @@ class FakeHistoryDelegate(_Delegate):
         return entry
 
 
+class FakeConversationDelegate(_Delegate):
+    async def create(self, data):
+        fields = dict(data)
+        now = datetime.now(UTC)
+        entry = SimpleNamespace(
+            id=f"conv{next(_ids)}",
+            title=fields.pop("title", None),
+            createdAt=fields.pop("createdAt", None) or now,
+            updatedAt=fields.pop("updatedAt", None) or now,
+            **fields,
+        )
+        self.records[entry.id] = entry
+        return entry
+
+    async def find_first(self, where):
+        rows = await self.find_many(where=where, take=1)
+        return rows[0] if rows else None
+
+    async def delete(self, where):
+        return self.records.pop(where["id"], None)
+
+
+class FakeMessageDelegate(_Delegate):
+    async def create(self, data):
+        fields = dict(data)
+        entry = SimpleNamespace(
+            id=f"msg{next(_ids)}",
+            modelVersion=fields.pop("modelVersion", None),
+            createdAt=fields.pop("createdAt", None) or datetime.now(UTC),
+            **fields,
+        )
+        self.records[entry.id] = entry
+        return entry
+
+
 class FakeDB:
     def __init__(self):
         self.user = FakeUserDelegate()
         self.session = FakeSessionDelegate()
         self.historyentry = FakeHistoryDelegate()
+        self.conversation = FakeConversationDelegate()
+        self.message = FakeMessageDelegate()
         self.image = FakeImageDelegate(on_delete=self._cascade_history)
         self.connected = False
 
@@ -158,12 +195,12 @@ def patch_db(test_case, fake=None):
     Also resets rate-limit counters: they are module-level state that would
     otherwise leak between tests.
     """
-    from app.api import ask, auth, health, history, images
+    from app.api import ask, auth, conversations, health, history, images
     from app.core import dependencies, rate_limit
 
     rate_limit.reset_all()
     fake = fake or FakeDB()
-    for module in (ask, auth, health, history, images, dependencies):
+    for module in (ask, auth, conversations, health, history, images, dependencies):
         patcher = patch.object(module, "db", fake)
         patcher.start()
         test_case.addCleanup(patcher.stop)

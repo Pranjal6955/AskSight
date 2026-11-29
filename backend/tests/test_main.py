@@ -27,6 +27,8 @@ class TestRouting(unittest.TestCase):
                 "/ask",
                 "/history",
                 "/history/{entry_id}",
+                "/conversations",
+                "/conversations/{conversation_id}",
                 "/health/live",
                 "/health/ready",
                 "/health/model",
